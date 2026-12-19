@@ -61,6 +61,41 @@ class RootSafetyPolicyTest {
     }
 
     @Test
+    fun autoRootToggleAndFreshBootPromptRequireSupportedTarget() {
+        assertFalse(canToggleAutoRoot(targetSupported = false))
+        assertTrue(canToggleAutoRoot(targetSupported = true))
+
+        assertFalse(
+            shouldPromptFreshBootWindowExpired(
+                targetSupported = false,
+                windowExpired = true,
+                moduleLoaded = false
+            )
+        )
+        assertTrue(
+            shouldPromptFreshBootWindowExpired(
+                targetSupported = true,
+                windowExpired = true,
+                moduleLoaded = false
+            )
+        )
+        assertFalse(
+            shouldPromptFreshBootWindowExpired(
+                targetSupported = true,
+                windowExpired = true,
+                moduleLoaded = true
+            )
+        )
+        assertFalse(
+            shouldPromptFreshBootWindowExpired(
+                targetSupported = true,
+                windowExpired = false,
+                moduleLoaded = false
+            )
+        )
+    }
+
+    @Test
     fun mainUiKeepsPollingDuringTheServicePreparationWindow() {
         assertTrue(
             pipelineIsActive(

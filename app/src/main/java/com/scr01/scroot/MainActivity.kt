@@ -50,6 +50,15 @@ internal fun pipelineIsActive(
 internal fun manualExploitAttemptLimit(moduleLive: Boolean): Int =
     if (moduleLive) 0 else 1
 
+internal fun canToggleAutoRoot(targetSupported: Boolean): Boolean =
+    targetSupported
+
+internal fun shouldPromptFreshBootWindowExpired(
+    targetSupported: Boolean,
+    windowExpired: Boolean,
+    moduleLoaded: Boolean
+): Boolean = targetSupported && windowExpired && !moduleLoaded
+
 @SuppressLint("SetTextI18n")
 class MainActivity : Activity() {
 
@@ -411,8 +420,9 @@ class MainActivity : Activity() {
                 maxLines = 1
             })
             addView(textView(value, 13f, textPrimary, regular).apply {
-                maxLines = 1
-                ellipsize = TextUtils.TruncateAt.MIDDLE
+                maxLines = 2
+                ellipsize = TextUtils.TruncateAt.END
+                setHorizontallyScrolling(false)
                 contentDescription = "$label, $value"
                 setPadding(0, dp(6), 0, 0)
                 layoutParams = LinearLayout.LayoutParams(
@@ -580,6 +590,14 @@ class MainActivity : Activity() {
         automationCard.addView(autoRootSummary)
         autoRootSwitch.setOnCheckedChangeListener { _, checked ->
             if (changingAutoRootSwitch) return@setOnCheckedChangeListener
+            val targetSupported = RootFlow.targetMismatch() == null
+            if (!canToggleAutoRoot(targetSupported)) {
+                changingAutoRootSwitch = true
+                autoRootSwitch.isChecked = false
+                changingAutoRootSwitch = false
+                refreshAutoRootSummary()
+                return@setOnCheckedChangeListener
+            }
             if (!AutoRootPreferences.setEnabled(this, checked)) {
                 changingAutoRootSwitch = true
                 autoRootSwitch.isChecked = !checked
@@ -591,12 +609,19 @@ class MainActivity : Activity() {
                 ).show()
             }
             refreshAutoRootSummary()
-            if (RootFlow.currentExploitWindowExpired() && !RootFlow.isModuleLoaded()) {
+            if (shouldPromptFreshBootWindowExpired(
+                    targetSupported = targetSupported,
+                    windowExpired = RootFlow.currentExploitWindowExpired(),
+                    moduleLoaded = RootFlow.isModuleLoaded()
+                )
+            ) {
                 showFreshBootWindowExpired()
             }
         }
         automationRow.setOnClickListener {
-            autoRootSwitch.toggle()
+            if (canToggleAutoRoot(RootFlow.targetMismatch() == null)) {
+                autoRootSwitch.toggle()
+            }
         }
         root.addView(automationCard)
         root.addView(spacer(12))
@@ -659,8 +684,8 @@ class MainActivity : Activity() {
             setPadding(dp(14), dp(14), dp(14), dp(14))
             movementMethod = ScrollingMovementMethod()
             setTextIsSelectable(true)
-            setHorizontallyScrolling(true)
-            isHorizontalScrollBarEnabled = true
+            setHorizontallyScrolling(false)
+            isHorizontalScrollBarEnabled = false
             isVerticalScrollBarEnabled = true
             setLineSpacing(dp(2).toFloat(), 1f)
             gravity = Gravity.TOP or Gravity.START
@@ -796,6 +821,15 @@ class MainActivity : Activity() {
             refreshExistingStateAsync()
         } else {
             logln("[ERROR] Unsupported device or firmware: $mismatch")
+            changingAutoRootSwitch = true
+            autoRootSwitch.isChecked = false
+            changingAutoRootSwitch = false
+            autoRootSwitch.isEnabled = false
+            autoRootSwitch.alpha = 0.58f
+            automationRow.isEnabled = false
+            automationRow.isClickable = false
+            automationRow.isFocusable = false
+            automationRow.alpha = 0.58f
             setAutoRootDangerAppearance(true)
             setOverallState("Unsupported", danger, dangerContainer)
             setSetupSummary(
@@ -1054,6 +1088,7 @@ class MainActivity : Activity() {
     }
 
     private fun showFreshBootWindowExpired() {
+        if (RootFlow.targetMismatch() != null) return
         openManagerOnClick = false
         enableAutoRootOnClick = !autoRootSwitch.isChecked
         setAutoRootDangerAppearance(true)
@@ -1080,6 +1115,7 @@ class MainActivity : Activity() {
     }
 
     private fun enableAutoRootAfterReboot() {
+        if (RootFlow.targetMismatch() != null) return
         if (!AutoRootPreferences.setEnabled(this, true)) {
             Toast.makeText(
                 this,
@@ -1107,6 +1143,11 @@ class MainActivity : Activity() {
     }
 
     private fun refreshAutoRootSummary() {
+        if (RootFlow.targetMismatch() != null) {
+            autoRootSummary.text = "Off · Unavailable on this device"
+            autoRootSummary.setTextColor(danger)
+            return
+        }
         val enabled = autoRootSwitch.isChecked
         val attempt = AutoRootPreferences.currentAttempt(this)
         autoRootSummary.text = when (attempt?.status) {
