@@ -1385,6 +1385,81 @@ object RootFlow {
         memory.freeKb >= HARD_FREE_FLOOR_KB &&
             memory.availableKb >= MIN_AVAILABLE_KB
 
+    internal data class FallbackSample(
+        val availableKb: Long,
+        val freeKb: Long,
+        val lowMemory: Boolean,
+        val thresholdKb: Long
+    )
+
+    internal data class FallbackWaitResult(
+        val passed: Boolean,
+        val lastViolations: List<String>
+    )
+
+    internal fun fallbackMemoryHeadroomViolations(
+        availableKb: Long,
+        freeKb: Long,
+        lowMemory: Boolean,
+        thresholdKb: Long,
+        minimumFreeKb: Long = 0L
+    ): List<String> {
+        val violations = ArrayList<String>(4)
+        if (availableKb < MIN_AVAILABLE_KB) {
+            violations.add("available<${MIN_AVAILABLE_KB}KiB")
+        }
+        if (availableKb < thresholdKb + FALLBACK_AVAILABLE_HEADROOM_KB) {
+            violations.add("available<threshold+${FALLBACK_AVAILABLE_HEADROOM_KB}KiB")
+        }
+        if (lowMemory) {
+            violations.add("lowMemory=true")
+        }
+        if (minimumFreeKb > 0 && freeKb < minimumFreeKb) {
+            violations.add("free<${minimumFreeKb}KiB")
+        }
+        return violations
+    }
+
+    internal fun evaluateFallbackMemorySamples(
+        samples: Sequence<FallbackSample>,
+        minimumFreeKb: Long = 0L,
+        onSample: (
+            window: Int,
+            sample: FallbackSample,
+            consecutiveQuiet: Int,
+            violations: List<String>
+        ) -> Unit = { _, _, _, _ -> }
+    ): FallbackWaitResult {
+        var previousAvailableKb: Long? = null
+        var consecutiveQuiet = 0
+        var window = 0
+        var lastViolations: List<String> = emptyList()
+        for (sample in samples) {
+            val violations = fallbackMemoryHeadroomViolations(
+                availableKb = sample.availableKb,
+                freeKb = sample.freeKb,
+                lowMemory = sample.lowMemory,
+                thresholdKb = sample.thresholdKb,
+                minimumFreeKb = minimumFreeKb
+            )
+            val quiet = fallbackMemorySampleIsQuiet(
+                sample.availableKb,
+                previousAvailableKb,
+                sample.lowMemory,
+                sample.thresholdKb
+            ) && (minimumFreeKb <= 0 || sample.freeKb >= minimumFreeKb)
+            consecutiveQuiet = if (quiet) consecutiveQuiet + 1 else 0
+            window++
+            lastViolations = violations
+            onSample(window, sample, consecutiveQuiet, violations)
+            if (consecutiveQuiet >= PSI_QUIET_WINDOWS) {
+                return FallbackWaitResult(passed = true, lastViolations = emptyList())
+            }
+            previousAvailableKb = sample.availableKb
+        }
+        return FallbackWaitResult(passed = false, lastViolations = lastViolations)
+    }
+
     private fun waitForMemoryFallback(
         ctx: Context,
         log: (String) -> Unit,
@@ -1393,55 +1468,73 @@ object RootFlow {
         minimumFreeKb: Long
     ): Boolean {
         val manager = ctx.getSystemService(ActivityManager::class.java)
-        var previousAvailableKb: Long? = null
-        var consecutiveQuiet = 0
-        var window = 0
-        while (uptimeSeconds() < deadlineUptimeS) {
-            val remainingMs = ((deadlineUptimeS - uptimeSeconds()) * 1000.0)
-                .toLong().coerceAtLeast(1L)
-            Thread.sleep(PSI_SAMPLE_MS.coerceAtMost(remainingMs))
+        var sampleFailed = false
+        val samples = sequence {
+            while (uptimeSeconds() < deadlineUptimeS) {
+                val remainingMs = ((deadlineUptimeS - uptimeSeconds()) * 1000.0)
+                    .toLong().coerceAtLeast(1L)
+                Thread.sleep(PSI_SAMPLE_MS.coerceAtMost(remainingMs))
 
-            val info = ActivityManager.MemoryInfo()
-            try {
-                manager.getMemoryInfo(info)
-            } catch (e: Exception) {
-                log("  [ERROR] $label: ActivityManager memory sample failed: ${e.message}")
-                return false
+                val info = ActivityManager.MemoryInfo()
+                try {
+                    manager.getMemoryInfo(info)
+                } catch (e: Exception) {
+                    log("  [ERROR] $label: ActivityManager memory sample failed: ${e.message}")
+                    sampleFailed = true
+                    break
+                }
+                val procMemory = memoryState()
+                val amAvailableKb = info.availMem / 1024
+                val availableKb = when {
+                    procMemory.availableKb <= 0 -> amAvailableKb
+                    amAvailableKb <= 0 -> procMemory.availableKb
+                    else -> minOf(procMemory.availableKb, amAvailableKb)
+                }
+                val thresholdKb = info.threshold / 1024
+                yield(
+                    FallbackSample(
+                        availableKb = availableKb,
+                        freeKb = procMemory.freeKb,
+                        lowMemory = info.lowMemory,
+                        thresholdKb = thresholdKb
+                    )
+                )
             }
-            val procMemory = memoryState()
-            val amAvailableKb = info.availMem / 1024
-            val availableKb = when {
-                procMemory.availableKb <= 0 -> amAvailableKb
-                amAvailableKb <= 0 -> procMemory.availableKb
-                else -> minOf(procMemory.availableKb, amAvailableKb)
-            }
-            val thresholdKb = info.threshold / 1024
-            val quiet = fallbackMemorySampleIsQuiet(
-                availableKb,
-                previousAvailableKb,
-                info.lowMemory,
-                thresholdKb
-            ) && (minimumFreeKb <= 0 || procMemory.freeKb >= minimumFreeKb)
-            consecutiveQuiet = if (quiet) consecutiveQuiet + 1 else 0
-            window++
-            log(
-                "  [memory] $label#$window available=${availableKb}KiB " +
-                    "free=${procMemory.freeKb}KiB " +
-                    "threshold=${thresholdKb}KiB low=${info.lowMemory} " +
-                    "stable=$consecutiveQuiet/$PSI_QUIET_WINDOWS"
-            )
-            if (availableKb < MIN_AVAILABLE_KB ||
-                availableKb < thresholdKb + FALLBACK_AVAILABLE_HEADROOM_KB ||
-                info.lowMemory ||
-                (minimumFreeKb > 0 && procMemory.freeKb < minimumFreeKb)
-            ) {
-                log("  [ERROR] $label: memory headroom is below the safety gate.")
-                return false
-            }
-            if (consecutiveQuiet >= PSI_QUIET_WINDOWS) return true
-            previousAvailableKb = availableKb
         }
-        log("  [ERROR] $label: stable memory window was not reached before the deadline.")
+        val outcome = evaluateFallbackMemorySamples(
+            samples = samples,
+            minimumFreeKb = minimumFreeKb
+        ) { window, sample, consecutiveQuiet, violations ->
+            val gateSuffix = if (violations.isEmpty()) {
+                ""
+            } else {
+                " gate=${violations.joinToString(",")}"
+            }
+            log(
+                "  [memory] $label#$window available=${sample.availableKb}KiB " +
+                    "free=${sample.freeKb}KiB " +
+                    "threshold=${sample.thresholdKb}KiB low=${sample.lowMemory} " +
+                    "stable=$consecutiveQuiet/$PSI_QUIET_WINDOWS$gateSuffix"
+            )
+        }
+        if (sampleFailed) return false
+        if (outcome.passed) return true
+        if (outcome.lastViolations.isNotEmpty()) {
+            log(
+                "  [ERROR] $label: memory headroom remained below the safety gate " +
+                    "(${outcome.lastViolations.joinToString(", ")})."
+            )
+            log(
+                "  Safe stop before exploit: reboot and let background services settle, " +
+                    "then retry within the ${MAX_EXPLOIT_UPTIME_S.toInt()}s fresh-boot window."
+            )
+        } else {
+            log("  [ERROR] $label: stable memory window was not reached before the deadline.")
+            log(
+                "  Safe stop before exploit: wait for background activity to settle or reboot, " +
+                    "then retry within the ${MAX_EXPLOIT_UPTIME_S.toInt()}s fresh-boot window."
+            )
+        }
         return false
     }
 
@@ -1573,7 +1666,8 @@ object RootFlow {
         val userspaceReady: Boolean,
         val exploitAttempted: Boolean,
         val systemUiIntegrated: Boolean = false,
-        val systemUiDeferred: Boolean = false
+        val systemUiDeferred: Boolean = false,
+        val memorySafetyBlocked: Boolean = false
     )
 
     internal fun isUserUnlockedForSystemUi(ctx: Context): Boolean {
@@ -2025,7 +2119,7 @@ object RootFlow {
         if (!rooted && memory.availableKb < MIN_AVAILABLE_KB) {
             log("  [ERROR] MemAvailable is below the safety floor.")
             log("  Reboot the device, then open the app and try again.")
-            return Result(false, false, false, false, false)
+            return Result(false, false, false, false, false, memorySafetyBlocked = true)
         }
         if (!rooted) {
 
@@ -2041,7 +2135,7 @@ object RootFlow {
                     "early-boot",
                     warnAgainstInteraction = true
                 )) {
-                return Result(false, false, false, false, false)
+                return Result(false, false, false, false, false, memorySafetyBlocked = true)
             }
             log("  [READY] allocator stability gate passed")
             uptime = uptimeSeconds()
@@ -2050,7 +2144,7 @@ object RootFlow {
                 "available=${memory.availableKb}KiB uptime=${"%.1f".format(uptime)}s")
             if (memory.availableKb < MIN_AVAILABLE_KB) {
                 log("  [ERROR] MemAvailable is below the safety floor after waiting.")
-                return Result(false, false, false, false, false)
+                return Result(false, false, false, false, false, memorySafetyBlocked = true)
             }
         }
         if (!rooted && memory.freeKb in 1 until CONDITION_FREE_KB) {
@@ -2060,7 +2154,7 @@ object RootFlow {
                 .forEach { log("  $it") }
             if (prepared.timedOut || prepared.rc != 0) {
                 log("  [ERROR] memory precondition failed exit=${prepared.rc} timeout=${prepared.timedOut}")
-                return Result(false, false, false, false, false)
+                return Result(false, false, false, false, false, memorySafetyBlocked = true)
             }
             Thread.sleep(2_000)
             memory = memoryState()
@@ -2069,7 +2163,7 @@ object RootFlow {
             if (memory.freeKb in 1 until HARD_FREE_FLOOR_KB) {
                 log("  [ERROR] MemFree did not recover above the measured 80MB safety floor.")
                 log("  The exploit will not run. Reboot before trying again.")
-                return Result(false, false, false, false, false)
+                return Result(false, false, false, false, false, memorySafetyBlocked = true)
             }
             val postPrepDeadline = minOf(
                 MAX_EXPLOIT_UPTIME_S,
@@ -2083,7 +2177,7 @@ object RootFlow {
                     "post-precondition",
                     HARD_FREE_FLOOR_KB
                 )) {
-                return Result(false, false, false, false, false)
+                return Result(false, false, false, false, false, memorySafetyBlocked = true)
             }
             memory = memoryState()
         }
@@ -2104,7 +2198,7 @@ object RootFlow {
                 "  [ERROR] Final memory gate failed: free=${memory.freeKb}KiB " +
                     "available=${memory.availableKb}KiB."
             )
-            return Result(false, false, false, false, false)
+            return Result(false, false, false, false, false, memorySafetyBlocked = true)
         }
         var tries = 0
         val safeTryLimit = maxExploitTries.coerceIn(0, 1)

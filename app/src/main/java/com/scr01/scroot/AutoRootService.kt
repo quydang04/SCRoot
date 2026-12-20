@@ -79,6 +79,44 @@ class AutoRootService : Service() {
         internal fun autoLogNeedsRotation(currentBytes: Long, entryBytes: Int): Boolean =
             currentBytes < 0L || entryBytes < 0 || entryBytes > MAX_LOG_BYTES ||
                 currentBytes > MAX_LOG_BYTES - entryBytes
+
+        internal enum class AutomaticOutcomeKind {
+            COMPLETE,
+            DEFERRED_UI,
+            EXPLOIT_FAILED_REBOOT,
+            PARTIAL_ROOT_REBOOT,
+            LAUNCHER_REPAIR,
+            MEMORY_SAFETY_STOPPED,
+            PREFLIGHT_STOPPED,
+            USERSPACE_ATTENTION
+        }
+
+        internal fun classifyAutomaticOutcome(result: RootFlow.Result): AutomaticOutcomeKind {
+            val complete = result.rooted &&
+                result.moduleLoaded &&
+                result.managerCrowned &&
+                result.userspaceReady &&
+                result.systemUiIntegrated
+            val coreComplete = result.rooted &&
+                result.moduleLoaded &&
+                result.managerCrowned &&
+                result.userspaceReady
+            return when {
+                complete -> AutomaticOutcomeKind.COMPLETE
+                coreComplete && result.systemUiDeferred -> AutomaticOutcomeKind.DEFERRED_UI
+                !result.rooted && result.exploitAttempted && !result.moduleLoaded ->
+                    AutomaticOutcomeKind.EXPLOIT_FAILED_REBOOT
+                result.rooted && !result.moduleLoaded -> AutomaticOutcomeKind.PARTIAL_ROOT_REBOOT
+                result.rooted && result.moduleLoaded && result.userspaceReady &&
+                    result.managerCrowned && !result.systemUiIntegrated ->
+                    AutomaticOutcomeKind.LAUNCHER_REPAIR
+                !result.rooted && !result.exploitAttempted && result.memorySafetyBlocked ->
+                    AutomaticOutcomeKind.MEMORY_SAFETY_STOPPED
+                !result.rooted && !result.exploitAttempted ->
+                    AutomaticOutcomeKind.PREFLIGHT_STOPPED
+                else -> AutomaticOutcomeKind.USERSPACE_ATTENTION
+            }
+        }
     }
 
     private val running = AtomicBoolean(false)
@@ -374,17 +412,8 @@ class AutoRootService : Service() {
             )
             if (destroying.get()) return
             if (Thread.currentThread().isInterrupted) throw InterruptedException()
-            val complete = result.rooted &&
-                result.moduleLoaded &&
-                result.managerCrowned &&
-                result.userspaceReady &&
-                result.systemUiIntegrated
-            val coreComplete = result.rooted &&
-                result.moduleLoaded &&
-                result.managerCrowned &&
-                result.userspaceReady
-            when {
-                complete -> {
+            when (classifyAutomaticOutcome(result)) {
+                AutomaticOutcomeKind.COMPLETE -> {
                     AutoRootPreferences.clearUiDeferredForCurrentBoot(this)
                     if (!persistAutomaticOutcome(
                             AutoRootPreferences.STATUS_SUCCESS,
@@ -402,7 +431,7 @@ class AutoRootService : Service() {
                         false
                     )
                 }
-                coreComplete && result.systemUiDeferred -> {
+                AutomaticOutcomeKind.DEFERRED_UI -> {
                     if (!AutoRootPreferences.markUiDeferredForCurrentBoot(this)) {
                         if (!persistAutomaticOutcome(
                                 AutoRootPreferences.STATUS_SAFE_FAILURE,
@@ -438,7 +467,7 @@ class AutoRootService : Service() {
                         false
                     )
                 }
-                !result.rooted && result.exploitAttempted && !result.moduleLoaded -> {
+                AutomaticOutcomeKind.EXPLOIT_FAILED_REBOOT -> {
                     if (!persistAutomaticOutcome(
                             AutoRootPreferences.STATUS_REBOOT_REQUIRED,
                             "Exploit failed; reboot required"
@@ -455,7 +484,7 @@ class AutoRootService : Service() {
                         false
                     )
                 }
-                result.rooted && !result.moduleLoaded -> {
+                AutomaticOutcomeKind.PARTIAL_ROOT_REBOOT -> {
                     if (!persistAutomaticOutcome(
                             AutoRootPreferences.STATUS_REBOOT_REQUIRED,
                             "Root hook active without a verified KernelSU module; reboot required"
@@ -473,8 +502,7 @@ class AutoRootService : Service() {
                         false
                     )
                 }
-                result.rooted && result.moduleLoaded && result.userspaceReady &&
-                    result.managerCrowned && !result.systemUiIntegrated -> {
+                AutomaticOutcomeKind.LAUNCHER_REPAIR -> {
                     if (!persistAutomaticOutcome(
                             AutoRootPreferences.STATUS_SAFE_FAILURE,
                             "Launcher and SystemUI integration needs repair"
@@ -491,7 +519,42 @@ class AutoRootService : Service() {
                         false
                     )
                 }
-                else -> {
+                AutomaticOutcomeKind.MEMORY_SAFETY_STOPPED -> {
+                    if (!persistAutomaticOutcome(
+                            AutoRootPreferences.STATUS_SAFE_FAILURE,
+                            "Memory safety gate stopped before exploit; reboot and retry within 240s"
+                        )
+                    ) return
+                    appendAutoLog("[BLOCKED] Stopped safely before exploit: memory headroom below safety gate")
+                    appendAutoLog("Recovery: device is unchanged. Reboot and retry within 240s, or open SCRoot to retry if uptime < 240s.")
+                    BootTraceBus.complete(
+                        success = false,
+                        completionDetail = "Memory safety gate stopped before exploit; reboot and retry"
+                    )
+                    finishService(
+                        "Memory safety gate stopped",
+                        "Exploit did not run. Reboot and retry, or open SCRoot to review.",
+                        false
+                    )
+                }
+                AutomaticOutcomeKind.PREFLIGHT_STOPPED -> {
+                    if (!persistAutomaticOutcome(
+                            AutoRootPreferences.STATUS_SAFE_FAILURE,
+                            "Safety preflight stopped before exploit"
+                        )
+                    ) return
+                    appendAutoLog("[BLOCKED] Safety preflight stopped before exploit")
+                    BootTraceBus.complete(
+                        success = false,
+                        completionDetail = "Safety preflight stopped before exploit"
+                    )
+                    finishService(
+                        "Automatic setup stopped safely",
+                        "Exploit did not run. Open SCRoot to review the trace.",
+                        false
+                    )
+                }
+                AutomaticOutcomeKind.USERSPACE_ATTENTION -> {
                     if (!persistAutomaticOutcome(
                             AutoRootPreferences.STATUS_SAFE_FAILURE,
                             "Userspace setup or safety conditions need attention"

@@ -898,4 +898,198 @@ class RootSafetyPolicyTest {
             RootFlow.bootIntegrityMismatch(exact - "ro.boot.veritymode")
         )
     }
+
+    @Test
+    fun fallbackMemoryHeadroomViolationsReportsExactSafetyFloors() {
+        assertEquals(
+            emptyList<String>(),
+            RootFlow.fallbackMemoryHeadroomViolations(
+                availableKb = 900_000,
+                freeKb = 100_000,
+                lowMemory = false,
+                thresholdKb = 250_000,
+                minimumFreeKb = 80_000
+            )
+        )
+        assertEquals(
+            listOf(
+                "available<750000KiB",
+                "available<threshold+262144KiB",
+                "lowMemory=true",
+                "free<80000KiB"
+            ),
+            RootFlow.fallbackMemoryHeadroomViolations(
+                availableKb = 500_000,
+                freeKb = 40_000,
+                lowMemory = true,
+                thresholdKb = 300_000,
+                minimumFreeKb = 80_000
+            )
+        )
+        assertEquals(
+            listOf("available<threshold+262144KiB"),
+            RootFlow.fallbackMemoryHeadroomViolations(
+                availableKb = 800_000,
+                freeKb = 10_000,
+                lowMemory = false,
+                thresholdKb = 600_000,
+                minimumFreeKb = 0
+            )
+        )
+    }
+
+    @Test
+    fun evaluateFallbackMemorySamplesRecoversAfterTransientSpike() {
+        val logged = mutableListOf<Triple<Int, Int, List<String>>>()
+        val result = RootFlow.evaluateFallbackMemorySamples(
+            samples = sequenceOf(
+                RootFlow.FallbackSample(
+                    availableKb = 600_000,
+                    freeKb = 120_000,
+                    lowMemory = false,
+                    thresholdKb = 250_000
+                ),
+                RootFlow.FallbackSample(
+                    availableKb = 950_000,
+                    freeKb = 120_000,
+                    lowMemory = false,
+                    thresholdKb = 250_000
+                ),
+                RootFlow.FallbackSample(
+                    availableKb = 940_000,
+                    freeKb = 120_000,
+                    lowMemory = false,
+                    thresholdKb = 250_000
+                )
+            ),
+            minimumFreeKb = 80_000
+        ) { window, _, consecutiveQuiet, violations ->
+            logged.add(Triple(window, consecutiveQuiet, violations))
+        }
+        assertTrue(result.passed)
+        assertEquals(emptyList<String>(), result.lastViolations)
+        assertEquals(
+            listOf(
+                Triple(1, 0, listOf("available<750000KiB")),
+                Triple(2, 1, emptyList()),
+                Triple(3, 2, emptyList())
+            ),
+            logged
+        )
+    }
+
+    @Test
+    fun evaluateFallbackMemorySamplesFailsSafelyWhenHeadroomStaysLow() {
+        val lowAvailable = RootFlow.evaluateFallbackMemorySamples(
+            samples = sequenceOf(
+                RootFlow.FallbackSample(
+                    availableKb = 700_000,
+                    freeKb = 100_000,
+                    lowMemory = false,
+                    thresholdKb = 250_000
+                ),
+                RootFlow.FallbackSample(
+                    availableKb = 720_000,
+                    freeKb = 100_000,
+                    lowMemory = false,
+                    thresholdKb = 250_000
+                )
+            )
+        )
+        assertFalse(lowAvailable.passed)
+        assertEquals(listOf("available<750000KiB"), lowAvailable.lastViolations)
+
+        val lowFree = RootFlow.evaluateFallbackMemorySamples(
+            samples = sequenceOf(
+                RootFlow.FallbackSample(
+                    availableKb = 950_000,
+                    freeKb = 50_000,
+                    lowMemory = false,
+                    thresholdKb = 250_000
+                ),
+                RootFlow.FallbackSample(
+                    availableKb = 950_000,
+                    freeKb = 50_000,
+                    lowMemory = false,
+                    thresholdKb = 250_000
+                )
+            ),
+            minimumFreeKb = 80_000
+        )
+        assertFalse(lowFree.passed)
+        assertEquals(listOf("free<80000KiB"), lowFree.lastViolations)
+
+        val lowMemoryFlag = RootFlow.evaluateFallbackMemorySamples(
+            samples = sequenceOf(
+                RootFlow.FallbackSample(
+                    availableKb = 950_000,
+                    freeKb = 120_000,
+                    lowMemory = true,
+                    thresholdKb = 250_000
+                ),
+                RootFlow.FallbackSample(
+                    availableKb = 950_000,
+                    freeKb = 120_000,
+                    lowMemory = true,
+                    thresholdKb = 250_000
+                )
+            )
+        )
+        assertFalse(lowMemoryFlag.passed)
+        assertEquals(listOf("lowMemory=true"), lowMemoryFlag.lastViolations)
+    }
+
+    @Test
+    fun automaticOutcomeClassifiesMemorySafetyAndPreflightStopsSeparately() {
+        assertEquals(
+            AutoRootService.Companion.AutomaticOutcomeKind.MEMORY_SAFETY_STOPPED,
+            AutoRootService.classifyAutomaticOutcome(
+                RootFlow.Result(
+                    rooted = false,
+                    moduleLoaded = false,
+                    managerCrowned = false,
+                    userspaceReady = false,
+                    exploitAttempted = false,
+                    memorySafetyBlocked = true
+                )
+            )
+        )
+        assertEquals(
+            AutoRootService.Companion.AutomaticOutcomeKind.PREFLIGHT_STOPPED,
+            AutoRootService.classifyAutomaticOutcome(
+                RootFlow.Result(
+                    rooted = false,
+                    moduleLoaded = false,
+                    managerCrowned = false,
+                    userspaceReady = false,
+                    exploitAttempted = false,
+                    memorySafetyBlocked = false
+                )
+            )
+        )
+        assertEquals(
+            AutoRootService.Companion.AutomaticOutcomeKind.USERSPACE_ATTENTION,
+            AutoRootService.classifyAutomaticOutcome(
+                RootFlow.Result(
+                    rooted = true,
+                    moduleLoaded = true,
+                    managerCrowned = false,
+                    userspaceReady = false,
+                    exploitAttempted = true
+                )
+            )
+        )
+        assertEquals(
+            AutoRootService.Companion.AutomaticOutcomeKind.EXPLOIT_FAILED_REBOOT,
+            AutoRootService.classifyAutomaticOutcome(
+                RootFlow.Result(
+                    rooted = false,
+                    moduleLoaded = false,
+                    managerCrowned = false,
+                    userspaceReady = false,
+                    exploitAttempted = true
+                )
+            )
+        )
+    }
 }

@@ -118,6 +118,11 @@ class MainActivity : Activity() {
                             activity.logln("Reboot the device before opening SCRoot again.")
                             activity.finishReboot()
                         }
+                        !result.rooted && result.memorySafetyBlocked -> {
+                            activity.logln("[BLOCKED] Memory safety gate stopped execution before the exploit.")
+                            activity.logln("The device was not modified. Wait for background activity to settle or reboot, then retry within the 240s fresh-boot window.")
+                            activity.finishUi(false, "Retry after memory settles")
+                        }
                         !result.rooted -> {
                             activity.logln("[BLOCKED] The safety preflight stopped execution.")
                             activity.logln("The native exploit was not executed.")
