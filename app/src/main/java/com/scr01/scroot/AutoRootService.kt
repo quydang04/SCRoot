@@ -91,6 +91,15 @@ class AutoRootService : Service() {
             USERSPACE_ATTENTION
         }
 
+        internal const val DEFERRED_UI_MAX_ATTEMPTS = 2
+        private const val DEFERRED_UI_RETRY_DELAY_MS = 4_000L
+
+        internal fun shouldRetryDeferredUiRepair(
+            attempt: Int,
+            complete: Boolean,
+            destroying: Boolean
+        ): Boolean = !complete && !destroying && attempt in 1 until DEFERRED_UI_MAX_ATTEMPTS
+
         internal fun classifyAutomaticOutcome(result: RootFlow.Result): AutomaticOutcomeKind {
             val complete = result.rooted &&
                 result.moduleLoaded &&
@@ -191,6 +200,7 @@ class AutoRootService : Service() {
             return startDeferredUiRepair()
         }
 
+        var reclaimedSafeRetry = false
         if (!AutoRootPreferences.claimCurrentBoot(this)) {
             val existingAttempt = AutoRootPreferences.currentAttempt(this)
             if (existingAttempt?.status == AutoRootPreferences.STATUS_RUNNING) {
@@ -222,6 +232,15 @@ class AutoRootService : Service() {
                         false
                     )
                 }
+                return START_NOT_STICKY
+            } else if (existingAttempt?.status == AutoRootPreferences.STATUS_SAFE_FAILURE &&
+                AutoRootPreferences.reclaimCurrentBootAfterSafeFailure(
+                    this,
+                    moduleLoaded = RootFlow.isModuleLoaded(),
+                    windowExpired = RootFlow.currentExploitWindowExpired()
+                )
+            ) {
+                reclaimedSafeRetry = true
             } else if (existingAttempt != null) {
                 appendAutoLog("[SKIP] Automatic setup was already handled for this boot.")
                 finishService(
@@ -230,6 +249,7 @@ class AutoRootService : Service() {
                     false,
                     retainNotification = false
                 )
+                return START_NOT_STICKY
             } else {
                 appendAutoLog("[ERROR] The automatic setup state could not be created.")
                 finishService(
@@ -237,11 +257,14 @@ class AutoRootService : Service() {
                     "Open SCRoot to verify storage and boot state.",
                     false
                 )
+                return START_NOT_STICKY
             }
-            return START_NOT_STICKY
         }
 
         beginAutoLog()
+        if (reclaimedSafeRetry) {
+            appendAutoLog("[RETRY] Retrying automatic setup after prior safe preflight stop")
+        }
         BootTraceBus.begin()
         try {
             showBootTrace()
@@ -630,28 +653,41 @@ class AutoRootService : Service() {
 
     private fun runDeferredUiRepair() {
         try {
-            val result = RootFlow.run(
-                applicationContext,
-                maxExploitTries = 0,
-                ui = { line ->
-                    appendAutoLog(line)
-                    val now = SystemClock.elapsedRealtime()
-                    if (now - lastNotificationAt >= 1_500L) {
-                        lastNotificationAt = now
-                        updateNotification(
-                            "Finishing launcher setup",
-                            notificationDetail(line),
-                            true
-                        )
-                    }
-                },
-                launchManager = false,
-                executionMode = RootFlow.ExecutionMode.AUTO
-            )
+            var complete = false
+            for (attempt in 1..DEFERRED_UI_MAX_ATTEMPTS) {
+                val result = RootFlow.run(
+                    applicationContext,
+                    maxExploitTries = 0,
+                    ui = { line ->
+                        appendAutoLog(line)
+                        val now = SystemClock.elapsedRealtime()
+                        if (now - lastNotificationAt >= 1_500L) {
+                            lastNotificationAt = now
+                            updateNotification(
+                                "Finishing launcher setup",
+                                notificationDetail(line),
+                                true
+                            )
+                        }
+                    },
+                    launchManager = false,
+                    executionMode = RootFlow.ExecutionMode.AUTO
+                )
+                if (destroying.get()) return
+                complete = result.rooted && result.moduleLoaded &&
+                    result.managerCrowned && result.userspaceReady &&
+                    result.systemUiIntegrated
+                if (complete) break
+                if (shouldRetryDeferredUiRepair(attempt, complete, destroying.get())) {
+                    appendAutoLog(
+                        "[RETRY] Deferred launcher integration not ready yet " +
+                            "(attempt $attempt/$DEFERRED_UI_MAX_ATTEMPTS); " +
+                            "retrying in ${DEFERRED_UI_RETRY_DELAY_MS / 1000}s..."
+                    )
+                    Thread.sleep(DEFERRED_UI_RETRY_DELAY_MS)
+                }
+            }
             if (destroying.get()) return
-            val complete = result.rooted && result.moduleLoaded &&
-                result.managerCrowned && result.userspaceReady &&
-                result.systemUiIntegrated
             if (complete && AutoRootPreferences.clearUiDeferredForCurrentBoot(this)) {
                 appendAutoLog("[OK] Deferred launcher integration complete")
                 finishService(

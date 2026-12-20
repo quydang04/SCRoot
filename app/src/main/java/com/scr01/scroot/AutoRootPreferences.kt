@@ -26,6 +26,8 @@ object AutoRootPreferences {
     private const val KEY_TRACE_VISIBLE_AT = "trace_visible_at"
     private const val KEY_TRACE_VISIBLE_COUNT = "trace_visible_count"
     private const val KEY_UI_DEFERRED_BOOT_ID = "ui_deferred_boot_id"
+    private const val KEY_RETRY_COUNT = "attempt_retry_count"
+    internal const val MAX_SAFE_BOOT_RETRIES = 1
     private const val SHARED_LOCK_PREFIX = "native-attempt-"
     private const val MAX_DETAIL_CHARS = 512
     private val BOOT_ID_PATTERN = Regex(
@@ -176,6 +178,7 @@ object AutoRootPreferences {
             .putString(KEY_BOOT_ID, bootId)
             .putString(KEY_STATUS, STATUS_RUNNING)
             .putString(KEY_DETAIL, "auto_root_started")
+            .putInt(KEY_RETRY_COUNT, 0)
             .putLong(KEY_STARTED_AT, System.currentTimeMillis())
             .remove(KEY_FINISHED_AT)
             .remove(KEY_TRACE_BOOT_ID)
@@ -183,6 +186,49 @@ object AutoRootPreferences {
             .remove(KEY_TRACE_CREATED_COUNT)
             .remove(KEY_TRACE_VISIBLE_AT)
             .remove(KEY_TRACE_VISIBLE_COUNT)
+            .remove(KEY_UI_DEFERRED_BOOT_ID)
+            .commit()
+    }
+
+    internal fun canRetrySafeFailureForCurrentBoot(
+        attemptStatus: String?,
+        exploitRecorded: Boolean,
+        moduleLoaded: Boolean,
+        retryCount: Int,
+        windowExpired: Boolean
+    ): Boolean =
+        attemptStatus == STATUS_SAFE_FAILURE &&
+            !exploitRecorded &&
+            !moduleLoaded &&
+            retryCount in 0 until MAX_SAFE_BOOT_RETRIES &&
+            !windowExpired
+
+    @Synchronized
+    fun reclaimCurrentBootAfterSafeFailure(
+        context: Context,
+        moduleLoaded: Boolean,
+        windowExpired: Boolean
+    ): Boolean {
+        val bootId = currentBootId() ?: return false
+        val preferences = prefs(context)
+        if (preferences.getString(KEY_BOOT_ID, null) != bootId) return false
+        val status = normalizedAttemptStatus(preferences.getString(KEY_STATUS, null))
+        val retryCount = preferences.getInt(KEY_RETRY_COUNT, 0)
+        val exploitRecorded = currentExploitAttempt(context) != null
+        if (!canRetrySafeFailureForCurrentBoot(
+                attemptStatus = status,
+                exploitRecorded = exploitRecorded,
+                moduleLoaded = moduleLoaded,
+                retryCount = retryCount,
+                windowExpired = windowExpired
+            )
+        ) return false
+        return preferences.edit()
+            .putString(KEY_STATUS, STATUS_RUNNING)
+            .putString(KEY_DETAIL, "auto_root_retry_after_safe_failure")
+            .putInt(KEY_RETRY_COUNT, retryCount + 1)
+            .putLong(KEY_STARTED_AT, System.currentTimeMillis())
+            .remove(KEY_FINISHED_AT)
             .remove(KEY_UI_DEFERRED_BOOT_ID)
             .commit()
     }

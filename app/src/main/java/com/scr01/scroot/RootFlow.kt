@@ -145,6 +145,9 @@ object RootFlow {
     private const val MIN_EXPLOIT_UPTIME_S = 70.0
     internal const val MAX_EXPLOIT_UPTIME_S = 240.0
     private const val TARGET_QUIET_UPTIME_S = 120.0
+    private const val AUTO_TARGET_QUIET_UPTIME_S = 180.0
+    private const val AUTO_EXECUTION_CLASS_WAIT_MS = 10_000L
+    private const val AUTO_EXECUTION_CLASS_POLL_MS = 500L
     private const val QUIET_WAIT_EXTENSION_S = 30.0
     private const val POST_PREP_QUIET_TIMEOUT_S = 20.0
     private const val PSI_SAMPLE_MS = 2_000L
@@ -1649,6 +1652,30 @@ object RootFlow {
                 executionClass == "top-app" || executionClass == "foreground"
         }
 
+    internal fun earlyBootQuietDeadline(
+        executionMode: ExecutionMode,
+        uptimeSeconds: Double
+    ): Double {
+        val targetQuiet = if (executionMode == ExecutionMode.AUTO) {
+            AUTO_TARGET_QUIET_UPTIME_S
+        } else {
+            TARGET_QUIET_UPTIME_S
+        }
+        return minOf(
+            MAX_EXPLOIT_UPTIME_S,
+            maxOf(targetQuiet, uptimeSeconds + QUIET_WAIT_EXTENSION_S)
+        )
+    }
+
+    internal fun shouldWaitForExecutionClass(
+        mode: ExecutionMode,
+        executionClass: String,
+        elapsedWaitMs: Long
+    ): Boolean =
+        mode == ExecutionMode.AUTO &&
+            !executionClassAllowed(mode, executionClass) &&
+            elapsedWaitMs in 0L until AUTO_EXECUTION_CLASS_WAIT_MS
+
     private fun uptimeSeconds(): Double = SystemClock.elapsedRealtime() / 1000.0
 
     internal fun exploitWindowExpired(uptimeSeconds: Double): Boolean =
@@ -2095,9 +2122,28 @@ object RootFlow {
         val vmBefore = vmState()
         log("  preflight: free=${memory.freeKb}KiB available=${memory.availableKb}KiB " +
             "cached=${memory.cachedKb}KiB uptime=${"%.1f".format(uptime)}s")
-        val execution = executionClass()
+        var execution = executionClass()
         log("  preflight: cgroup=${execution.first}")
         log("  cgroup: ${execution.second}")
+        if (!rooted && shouldWaitForExecutionClass(executionMode, execution.first, 0L)) {
+            log(
+                "  preflight: waiting up to ${AUTO_EXECUTION_CLASS_WAIT_MS / 1000}s " +
+                    "for foreground or top-app cpuset"
+            )
+            val waitStartedMs = SystemClock.elapsedRealtime()
+            while (
+                shouldWaitForExecutionClass(
+                    executionMode,
+                    execution.first,
+                    SystemClock.elapsedRealtime() - waitStartedMs
+                ) && !exploitWindowExpired(uptimeSeconds())
+            ) {
+                Thread.sleep(AUTO_EXECUTION_CLASS_POLL_MS)
+                execution = executionClass()
+            }
+            uptime = uptimeSeconds()
+            log("  preflight: cgroup=${execution.first} uptime=${"%.1f".format(uptime)}s")
+        }
         if (!rooted && !executionClassAllowed(executionMode, execution.first)) {
             log(
                 "  [ERROR] ${executionMode.name.lowercase()} execution requires " +
@@ -2117,16 +2163,14 @@ object RootFlow {
         }
 
         if (!rooted && memory.availableKb < MIN_AVAILABLE_KB) {
-            log("  [ERROR] MemAvailable is below the safety floor.")
-            log("  Reboot the device, then open the app and try again.")
-            return Result(false, false, false, false, false, memorySafetyBlocked = true)
+            log(
+                "  preflight: MemAvailable=${memory.availableKb}KiB is below " +
+                    "${MIN_AVAILABLE_KB}KiB; waiting for early-boot memory to settle"
+            )
         }
         if (!rooted) {
 
-            val quietDeadline = minOf(
-                MAX_EXPLOIT_UPTIME_S,
-                maxOf(TARGET_QUIET_UPTIME_S, uptime + QUIET_WAIT_EXTENSION_S)
-            )
+            val quietDeadline = earlyBootQuietDeadline(executionMode, uptime)
             if (!waitForQuietWindow(
                     ctx,
                     log,

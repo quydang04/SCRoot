@@ -1092,4 +1092,199 @@ class RootSafetyPolicyTest {
             )
         )
     }
+
+    @Test
+    fun earlyBootQuietDeadlineGivesAutoExtraHeadroomWhileCappingAt240s() {
+        assertEquals(
+            180.0,
+            RootFlow.earlyBootQuietDeadline(RootFlow.ExecutionMode.AUTO, 30.0),
+            0.001
+        )
+        assertEquals(
+            195.0,
+            RootFlow.earlyBootQuietDeadline(RootFlow.ExecutionMode.AUTO, 165.0),
+            0.001
+        )
+        assertEquals(
+            240.0,
+            RootFlow.earlyBootQuietDeadline(RootFlow.ExecutionMode.AUTO, 225.0),
+            0.001
+        )
+        assertEquals(
+            120.0,
+            RootFlow.earlyBootQuietDeadline(RootFlow.ExecutionMode.MANUAL, 30.0),
+            0.001
+        )
+        assertEquals(
+            140.0,
+            RootFlow.earlyBootQuietDeadline(RootFlow.ExecutionMode.MANUAL, 110.0),
+            0.001
+        )
+        assertEquals(
+            240.0,
+            RootFlow.earlyBootQuietDeadline(RootFlow.ExecutionMode.MANUAL, 230.0),
+            0.001
+        )
+    }
+
+    @Test
+    fun autoModeWaitsBrieflyForForegroundExecutionClassOnly() {
+        assertTrue(
+            RootFlow.shouldWaitForExecutionClass(
+                RootFlow.ExecutionMode.AUTO,
+                "background",
+                0L
+            )
+        )
+        assertTrue(
+            RootFlow.shouldWaitForExecutionClass(
+                RootFlow.ExecutionMode.AUTO,
+                "unknown",
+                9_999L
+            )
+        )
+        assertFalse(
+            RootFlow.shouldWaitForExecutionClass(
+                RootFlow.ExecutionMode.AUTO,
+                "background",
+                10_000L
+            )
+        )
+        assertFalse(
+            RootFlow.shouldWaitForExecutionClass(
+                RootFlow.ExecutionMode.AUTO,
+                "foreground",
+                0L
+            )
+        )
+        assertFalse(
+            RootFlow.shouldWaitForExecutionClass(
+                RootFlow.ExecutionMode.AUTO,
+                "top-app",
+                0L
+            )
+        )
+        assertFalse(
+            RootFlow.shouldWaitForExecutionClass(
+                RootFlow.ExecutionMode.MANUAL,
+                "background",
+                0L
+            )
+        )
+    }
+
+    @Test
+    fun safeFailureRetryIsAllowedOnceOnlyBeforeAnyExploitOrWindowExpiry() {
+        assertTrue(
+            AutoRootPreferences.canRetrySafeFailureForCurrentBoot(
+                attemptStatus = AutoRootPreferences.STATUS_SAFE_FAILURE,
+                exploitRecorded = false,
+                moduleLoaded = false,
+                retryCount = 0,
+                windowExpired = false
+            )
+        )
+        assertFalse(
+            AutoRootPreferences.canRetrySafeFailureForCurrentBoot(
+                attemptStatus = AutoRootPreferences.STATUS_SAFE_FAILURE,
+                exploitRecorded = true,
+                moduleLoaded = false,
+                retryCount = 0,
+                windowExpired = false
+            )
+        )
+        assertFalse(
+            AutoRootPreferences.canRetrySafeFailureForCurrentBoot(
+                attemptStatus = AutoRootPreferences.STATUS_SAFE_FAILURE,
+                exploitRecorded = false,
+                moduleLoaded = true,
+                retryCount = 0,
+                windowExpired = false
+            )
+        )
+        assertFalse(
+            AutoRootPreferences.canRetrySafeFailureForCurrentBoot(
+                attemptStatus = AutoRootPreferences.STATUS_SAFE_FAILURE,
+                exploitRecorded = false,
+                moduleLoaded = false,
+                retryCount = AutoRootPreferences.MAX_SAFE_BOOT_RETRIES,
+                windowExpired = false
+            )
+        )
+        assertFalse(
+            AutoRootPreferences.canRetrySafeFailureForCurrentBoot(
+                attemptStatus = AutoRootPreferences.STATUS_SAFE_FAILURE,
+                exploitRecorded = false,
+                moduleLoaded = false,
+                retryCount = 0,
+                windowExpired = true
+            )
+        )
+        assertFalse(
+            AutoRootPreferences.canRetrySafeFailureForCurrentBoot(
+                attemptStatus = AutoRootPreferences.STATUS_REBOOT_REQUIRED,
+                exploitRecorded = false,
+                moduleLoaded = false,
+                retryCount = 0,
+                windowExpired = false
+            )
+        )
+        assertFalse(
+            AutoRootPreferences.canRetrySafeFailureForCurrentBoot(
+                attemptStatus = AutoRootPreferences.STATUS_SUCCESS,
+                exploitRecorded = false,
+                moduleLoaded = false,
+                retryCount = 0,
+                windowExpired = false
+            )
+        )
+        assertFalse(
+            AutoRootPreferences.canRetrySafeFailureForCurrentBoot(
+                attemptStatus = AutoRootPreferences.STATUS_RUNNING,
+                exploitRecorded = false,
+                moduleLoaded = false,
+                retryCount = 0,
+                windowExpired = false
+            )
+        )
+    }
+
+    @Test
+    fun deferredUiRepairRetriesOnceOnlyWhenIncompleteAndNotDestroying() {
+        assertTrue(
+            AutoRootService.shouldRetryDeferredUiRepair(
+                attempt = 1,
+                complete = false,
+                destroying = false
+            )
+        )
+        assertFalse(
+            AutoRootService.shouldRetryDeferredUiRepair(
+                attempt = 1,
+                complete = true,
+                destroying = false
+            )
+        )
+        assertFalse(
+            AutoRootService.shouldRetryDeferredUiRepair(
+                attempt = 1,
+                complete = false,
+                destroying = true
+            )
+        )
+        assertFalse(
+            AutoRootService.shouldRetryDeferredUiRepair(
+                attempt = AutoRootService.DEFERRED_UI_MAX_ATTEMPTS,
+                complete = false,
+                destroying = false
+            )
+        )
+        assertFalse(
+            AutoRootService.shouldRetryDeferredUiRepair(
+                attempt = 0,
+                complete = false,
+                destroying = false
+            )
+        )
+    }
 }
