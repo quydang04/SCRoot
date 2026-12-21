@@ -62,15 +62,15 @@ The bundled Home and SystemUI integration modules do not contain Samsung's `MHSH
 
 ## Installation
 
-Download `SCRoot-SCR01-1.1.1-fixed-debug.apk` from the repository's [Releases](../../releases/latest), connect the router with USB debugging enabled, and run:
+Download `SCRoot-SCR01-1.1.1-fixed.apk` from the repository's [Releases](../../releases/latest), connect the router with USB debugging enabled, and run:
 
 ```bash
-adb install -r "SCRoot-SCR01-1.1.1-fixed-debug.apk"
+adb install -r "SCRoot-SCR01-1.1.1-fixed.apk"
 adb shell am start -n com.scr01.scroot/.MainActivity
 ```
 
 > [!NOTE]
-> The prebuilt release APK is debug-signed via `./build.sh`. If you are upgrading from an upstream SCRoot APK signed with a different key, uninstall the existing package first (`adb uninstall com.scr01.scroot`) before installing this build.
+> The prebuilt release APK is signed with this fork's release key (`quydang04`). If you are upgrading from an upstream SCRoot APK signed with a different key, uninstall the existing package first (`adb uninstall com.scr01.scroot`) before installing this build.
 
 ## Usage
 
