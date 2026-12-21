@@ -5,9 +5,7 @@
 <h1 align="center">SCRoot</h1>
 
 <p align="center">
-  <strong>One-click rooting and KernelSU-Next tool for the Samsung SCR-01 mobile 5G router.</strong><br>
-  <a href="README.md">English</a> ·
-  <a href="README_KO.md">한국어</a>
+  <strong>One-click rooting and KernelSU-Next tool for the Samsung SCR-01 mobile 5G router.</strong>
 </p>
 
 <p align="center">
@@ -26,6 +24,15 @@ After sideloading the APK once, it can be used without a computer.
 > Use SCRoot only on a device you own. A kernel exploit may reboot or crash the device and may cause data loss.
 >
 > If the device fingerprint, kernel, firmware, payload, or manager signature does not match the supported target, SCRoot safely stops the operation.
+
+## Fork changes (1.1.1-fixed)
+
+This repository (`quydang04/SCRoot`) is a maintained fork of [`hackintoanetwork/SCRoot`](https://github.com/hackintoanetwork/SCRoot) updated to version `1.1.1-fixed` with the following fixes:
+
+- Improved auto-root boot stability (`a7d33a1`)
+- Handled transient fallback memory spikes and clarified safety gate recovery (`1fc5055`)
+- Disabled **Run at boot** on unsupported devices and improved UI text wrapping (`e7a07e2`)
+- Preserved `init` SELinux domains for rooted Wi-Fi (`3df5096`)
 
 ## Compatibility
 
@@ -55,12 +62,15 @@ The bundled Home and SystemUI integration modules do not contain Samsung's `MHSH
 
 ## Installation
 
-Download `SCRoot-SCR01-1.1.1.apk` from the repository's [Releases](../../releases/latest), connect the router with USB debugging enabled, and run:
+Download `SCRoot-SCR01-1.1.1-fixed-debug.apk` from the repository's [Releases](../../releases/latest), connect the router with USB debugging enabled, and run:
 
 ```bash
-adb install "SCRoot-SCR01-1.1.1.apk"
+adb install -r "SCRoot-SCR01-1.1.1-fixed-debug.apk"
 adb shell am start -n com.scr01.scroot/.MainActivity
 ```
+
+> [!NOTE]
+> The prebuilt release APK is debug-signed via `./build.sh`. If you are upgrading from an upstream SCRoot APK signed with a different key, uninstall the existing package first (`adb uninstall com.scr01.scroot`) before installing this build.
 
 ## Usage
 
