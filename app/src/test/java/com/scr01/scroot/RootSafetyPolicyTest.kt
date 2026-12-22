@@ -1368,4 +1368,23 @@ class RootSafetyPolicyTest {
             )
         )
     }
+
+    @Test
+    fun rootSystemUiHealthScriptSupportsLayeredMountsAndThirdPartyLaunchers() {
+        val script = RootFlow.rootSystemUiHealthScript()
+        assertTrue(
+            script.contains(
+                "HOME_STOCK_HASH='d69adf660a95ff156b02ff2f08e52c0c4acf0bdbb5fa8c3b7c5dd48b96138d45'"
+            )
+        )
+        assertTrue(
+            script.contains(
+                "SYSTEMUI_STOCK_HASH='83d1cf22a48b864351c4e3fde0f6463f54806819d12b5abd5596275f7e2b6f20'"
+            )
+        )
+        assertTrue(script.contains("/proc/1/mountinfo"))
+        assertTrue(script.contains("scr01_overview_bridge\\/generated\\/SystemUI\\.apk"))
+        assertTrue(script.contains("\\/adb\\/modules\\/.*\\/MHSHome\\.apk"))
+        assertTrue(script.contains("android.intent.category.HOME"))
+    }
 }

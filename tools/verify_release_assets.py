@@ -142,7 +142,7 @@ EXPECTED_GRADLE_VALUES = {
     "minSdk": "30",
     "targetSdk": "30",
     "versionCode": "3",
-    "versionName": "1.1.1-fixed",
+    "versionName": "1.1.2-fixed",
 }
 
 def sha256_bytes(data: bytes) -> str:
