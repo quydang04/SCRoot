@@ -1287,4 +1287,85 @@ class RootSafetyPolicyTest {
             )
         )
     }
+
+    @Test
+    fun untrustedHealthCallerDetectionMatchesOnlyTheSignerRejection() {
+        assertTrue(
+            RootFlow.isUntrustedHealthCallerError(
+                SecurityException("Untrusted SCRoot health caller")
+            )
+        )
+        assertFalse(
+            RootFlow.isUntrustedHealthCallerError(
+                SecurityException("Permission Denial: other error")
+            )
+        )
+        assertFalse(RootFlow.isUntrustedHealthCallerError(SecurityException()))
+    }
+
+    @Test
+    fun rootLiveHealthFallbackRequiresVerifiedPackageSignerRejectionAndLiveModule() {
+        assertTrue(
+            RootFlow.shouldUseRootLiveHealthFallback(
+                packageReady = true,
+                untrustedHealthCaller = true,
+                moduleLoaded = true
+            )
+        )
+        assertFalse(
+            RootFlow.shouldUseRootLiveHealthFallback(
+                packageReady = false,
+                untrustedHealthCaller = true,
+                moduleLoaded = true
+            )
+        )
+        assertFalse(
+            RootFlow.shouldUseRootLiveHealthFallback(
+                packageReady = true,
+                untrustedHealthCaller = false,
+                moduleLoaded = true
+            )
+        )
+        assertFalse(
+            RootFlow.shouldUseRootLiveHealthFallback(
+                packageReady = true,
+                untrustedHealthCaller = true,
+                moduleLoaded = false
+            )
+        )
+    }
+
+    @Test
+    fun rootSystemUiHealthReceiptParsingIsFailClosed() {
+        assertEquals(
+            RootFlow.SystemUiLiveHealth(overviewReady = true, homeReady = true),
+            RootFlow.parseRootSystemUiHealth(listOf("ROOT_UI_HEALTH overview=1 home=1"))
+        )
+        assertEquals(
+            RootFlow.SystemUiLiveHealth(overviewReady = true, homeReady = false),
+            RootFlow.parseRootSystemUiHealth(listOf("ROOT_UI_HEALTH overview=1 home=0"))
+        )
+        assertEquals(
+            RootFlow.SystemUiLiveHealth(overviewReady = false, homeReady = true),
+            RootFlow.parseRootSystemUiHealth(listOf("ROOT_UI_HEALTH overview=0 home=1"))
+        )
+        assertEquals(
+            RootFlow.SystemUiLiveHealth(overviewReady = false, homeReady = false),
+            RootFlow.parseRootSystemUiHealth(listOf("ROOT_UI_HEALTH overview=0 home=0"))
+        )
+        assertEquals(null, RootFlow.parseRootSystemUiHealth(emptyList()))
+        assertEquals(
+            null,
+            RootFlow.parseRootSystemUiHealth(listOf("ROOT_UI_HEALTH overview=2 home=1"))
+        )
+        assertEquals(
+            null,
+            RootFlow.parseRootSystemUiHealth(
+                listOf(
+                    "ROOT_UI_HEALTH overview=1 home=1",
+                    "ROOT_UI_HEALTH overview=1 home=1"
+                )
+            )
+        )
+    }
 }

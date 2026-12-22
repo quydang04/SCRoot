@@ -116,6 +116,13 @@ object RootFlow {
     private const val OVERVIEW_UI_SKIP_MOUNT_SHA256 =
         "c8215616bd942c95d0f03856107f1861402a601d487444a5fdb1817732a4da5b"
     private const val UI_RECEIPT_FILE = "system-ui-integration.receipt"
+    private const val HOME_UI_PATCHED_APK_SHA256 =
+        "bb226a5f4b7b2fe86b6f24870798a25c605fa123b4d578a69db51c4d50adf1bd"
+    private const val SYSTEMUI_PATCHED_APK_SHA256 =
+        "6814f34f7a382ed197b647294ccd166d78556431ec1cb3d914e2736837c6db14"
+    private val ROOT_UI_HEALTH_LINE = Regex(
+        """^ROOT_UI_HEALTH overview=([01]) home=([01])$"""
+    )
     private val UI_STAGE_FILE_PATTERN = Regex(
         "^(scr01-home-ui|scr01-overview-bridge)-[0-9]+\\.[0-9]+\\.[0-9]+\\.zip(?:\\.new)?$"
     )
@@ -1733,6 +1740,7 @@ object RootFlow {
             OVERVIEW_PACKAGE,
             OVERVIEW_UI_BRIDGE_SHA256
         )
+        var untrustedHealthCaller = false
         val health = try {
             if (packageReady) {
                 appContext.contentResolver.call(
@@ -1744,6 +1752,9 @@ object RootFlow {
             } else {
                 null
             }
+        } catch (error: SecurityException) {
+            untrustedHealthCaller = isUntrustedHealthCallerError(error)
+            null
         } catch (_: Exception) {
             null
         }
@@ -1753,9 +1764,22 @@ object RootFlow {
             quickstepBound = health.getBoolean("quickstep_bound", false),
             brokerReady = health.getBoolean("broker_ready", false)
         )
-        return SystemUiLiveHealth(
+        val directHealth = SystemUiLiveHealth(
             overviewReady = overviewReady,
             homeReady = isHomeUiLive(appContext)
+        )
+        if (directHealth.ready || !shouldUseRootLiveHealthFallback(
+                packageReady = packageReady,
+                untrustedHealthCaller = untrustedHealthCaller,
+                moduleLoaded = isModuleLoaded()
+            )
+        ) {
+            return directHealth
+        }
+        val rootHealth = probeSystemUiLiveHealthViaRoot() ?: return directHealth
+        return SystemUiLiveHealth(
+            overviewReady = directHealth.overviewReady || rootHealth.overviewReady,
+            homeReady = directHealth.homeReady || rootHealth.homeReady
         )
     }
 
@@ -1821,6 +1845,78 @@ object RootFlow {
             false
         } catch (_: RuntimeException) {
             false
+        }
+    }
+
+    internal fun isUntrustedHealthCallerError(error: SecurityException): Boolean =
+        error.message?.contains("Untrusted SCRoot health caller", ignoreCase = true) == true
+
+    internal fun shouldUseRootLiveHealthFallback(
+        packageReady: Boolean,
+        untrustedHealthCaller: Boolean,
+        moduleLoaded: Boolean
+    ): Boolean = packageReady && untrustedHealthCaller && moduleLoaded
+
+    internal fun parseRootSystemUiHealth(lines: List<String>): SystemUiLiveHealth? {
+        val match = lines.mapNotNull { line ->
+            ROOT_UI_HEALTH_LINE.matchEntire(line.trim())
+        }.singleOrNull() ?: return null
+        return SystemUiLiveHealth(
+            overviewReady = match.groupValues[1] == "1",
+            homeReady = match.groupValues[2] == "1"
+        )
+    }
+
+    private fun probeSystemUiLiveHealthViaRoot(): SystemUiLiveHealth? {
+        val script = buildString {
+            append("TIMEOUT=/system/bin/timeout\n")
+            append("NSENTER=/system/bin/nsenter\n")
+            append("[ -x \"\$TIMEOUT\" ] && [ -x \"\$NSENTER\" ] || exit 80\n")
+            append("OVERVIEW_ID='$OVERVIEW_UI_MODULE_ID'\n")
+            append("HOME_ID='$HOME_UI_MODULE_ID'\n")
+            append("OVERVIEW_VERSION='$OVERVIEW_UI_VERSION'\n")
+            append("HOME_VERSION='$HOME_UI_VERSION'\n")
+            append("HOME_TARGET=/system/priv-app/MHSHome/MHSHome.apk\n")
+            append("SYSTEMUI_TARGET=/system/system_ext/priv-app/SystemUI/SystemUI.apk\n")
+            append("HOME_PATCH_HASH='$HOME_UI_PATCHED_APK_SHA256'\n")
+            append("SYSTEMUI_PATCH_HASH='$SYSTEMUI_PATCHED_APK_SHA256'\n")
+            append("HOME_PATCHER_HASH='$HOME_UI_PATCHER_SHA256'\n")
+            append("HOME_DELTA_HASH='$HOME_UI_DELTA_SHA256'\n")
+            append("HOME_BOOT_HASH='$HOME_UI_BOOT_SHA256'\n")
+            append("HOME_UNINSTALL_HASH='$HOME_UI_UNINSTALL_SHA256'\n")
+            append("HOME_MODULE_PROP_HASH='$HOME_UI_MODULE_PROP_SHA256'\n")
+            append("HOME_SKIP_MOUNT_HASH='$HOME_UI_SKIP_MOUNT_SHA256'\n")
+            append("OVERVIEW_PATCHER_HASH='$OVERVIEW_UI_PATCHER_SHA256'\n")
+            append("OVERVIEW_DELTA_HASH='$OVERVIEW_UI_DELTA_SHA256'\n")
+            append("OVERVIEW_BRIDGE_HASH='$OVERVIEW_UI_BRIDGE_SHA256'\n")
+            append("OVERVIEW_BOOT_HASH='$OVERVIEW_UI_BOOT_SHA256'\n")
+            append("OVERVIEW_UNINSTALL_HASH='$OVERVIEW_UI_UNINSTALL_SHA256'\n")
+            append("OVERVIEW_MODULE_PROP_HASH='$OVERVIEW_UI_MODULE_PROP_SHA256'\n")
+            append("OVERVIEW_SKIP_MOUNT_HASH='$OVERVIEW_UI_SKIP_MOUNT_SHA256'\n")
+            append("rh_dir() { for b in /data/adb/modules_update /data/adb/modules; do d=\"\$b/\$1\"; [ -d \"\$d\" ] && [ ! -L \"\$d\" ] && [ -f \"\$d/module.prop\" ] && [ ! -L \"\$d/module.prop\" ] && { printf '%s\\n' \"\$d\"; return 0; }; done; return 1; }\n")
+            append("rh_hash() { [ -f \"\$1\" ] && [ ! -L \"\$1\" ] && \"\$TIMEOUT\" -k 1s 10s sha256sum \"\$1\" 2>/dev/null | awk '{print \$1}'; }\n")
+            append("rh_global_hash() { \"\$NSENTER\" -t 1 -m -- \"\$TIMEOUT\" -k 1s 10s sha256sum \"\$1\" 2>/dev/null | awk '{print \$1}'; }\n")
+            append("rh_unblocked() { for b in /data/adb/modules_update /data/adb/modules; do d=\"\$b/\$1\"; for m in disable remove; do [ ! -e \"\$d/\$m\" ] && [ ! -L \"\$d/\$m\" ] || return 1; done; done; return 0; }\n")
+            append("rh_exact() { rh_unblocked \"\$1\" || return 1; d=\$(rh_dir \"\$1\") || return 1; [ -f \"\$d/boot-completed.sh\" ] && [ ! -L \"\$d/boot-completed.sh\" ] && grep -qx \"id=\$1\" \"\$d/module.prop\" && grep -qx \"version=\$2\" \"\$d/module.prop\"; }\n")
+            append("rh_bridge_hash() { ps_out=\$(\"\$TIMEOUT\" -k 1s 10s pm path $OVERVIEW_PACKAGE 2>/dev/null) || return 1; n=\$(printf '%s\\n' \"\$ps_out\" | sed -n 's/^package://p' | wc -l); [ \"\$n\" -eq 1 ] || return 1; p=\$(printf '%s\\n' \"\$ps_out\" | sed -n 's/^package://p'); [ -n \"\$p\" ] && rh_hash \"\$p\"; }\n")
+            append("rh_broker_ok() { d=\$(rh_dir \"\$OVERVIEW_ID\") || return 1; pid=\$(cat \"\$d/task-bridge.pid\" 2>/dev/null); case \"\$pid\" in ''|*[!0-9]*) return 1 ;; esac; rh_name=\$(tr '\\000' '\\n' < \"/proc/\$pid/cmdline\" 2>/dev/null | sed -n '1p'); kill -0 \"\$pid\" 2>/dev/null && [ \"\$rh_name\" = 'scr01-task-bridge' ] && grep -q '^protocol=1 uid=0 tasks=[0-9][0-9]*$' \"\$d/task-bridge.ready\" 2>/dev/null; }\n")
+            append("rh_quickstep_ok() { \"\$TIMEOUT\" -k 1s 10s dumpsys activity service com.android.systemui/.SystemUIService 2>/dev/null | awk '/quickStepIntentResolved=true/{q=1} /isConnected=true/{c=1} /mCurrentLayout: .*recent/{l=1} END{exit !(q && c && l)}'; }\n")
+            append("rh_overview_ok() { rh_exact \"\$OVERVIEW_ID\" \"\$OVERVIEW_VERSION\" || return 1; d=\$(rh_dir \"\$OVERVIEW_ID\") || return 1; [ -x \"\$d/bin/scbspatch\" ] && [ \"\$(rh_hash \"\$d/bin/scbspatch\")\" = \"\$OVERVIEW_PATCHER_HASH\" ] && [ \"\$(rh_hash \"\$d/patch/SystemUI.bsdiff\")\" = \"\$OVERVIEW_DELTA_HASH\" ] && [ \"\$(rh_hash \"\$d/app/SCROverview.apk\")\" = \"\$OVERVIEW_BRIDGE_HASH\" ] && [ \"\$(rh_hash \"\$d/boot-completed.sh\")\" = \"\$OVERVIEW_BOOT_HASH\" ] && [ \"\$(rh_hash \"\$d/uninstall.sh\")\" = \"\$OVERVIEW_UNINSTALL_HASH\" ] && [ \"\$(rh_hash \"\$d/module.prop\")\" = \"\$OVERVIEW_MODULE_PROP_HASH\" ] && [ \"\$(rh_hash \"\$d/skip_mount\")\" = \"\$OVERVIEW_SKIP_MOUNT_HASH\" ] && [ \"\$(rh_global_hash \"\$SYSTEMUI_TARGET\")\" = \"\$SYSTEMUI_PATCH_HASH\" ] && [ \"\$(rh_bridge_hash)\" = \"\$OVERVIEW_BRIDGE_HASH\" ] && rh_broker_ok && pidof com.android.systemui >/dev/null && rh_quickstep_ok; }\n")
+            append("rh_home_ok() { rh_exact \"\$HOME_ID\" \"\$HOME_VERSION\" || return 1; d=\$(rh_dir \"\$HOME_ID\") || return 1; [ -x \"\$d/bin/scbspatch\" ] && [ \"\$(rh_hash \"\$d/bin/scbspatch\")\" = \"\$HOME_PATCHER_HASH\" ] && [ \"\$(rh_hash \"\$d/patch/MHSHome.bsdiff\")\" = \"\$HOME_DELTA_HASH\" ] && [ \"\$(rh_hash \"\$d/boot-completed.sh\")\" = \"\$HOME_BOOT_HASH\" ] && [ \"\$(rh_hash \"\$d/uninstall.sh\")\" = \"\$HOME_UNINSTALL_HASH\" ] && [ \"\$(rh_hash \"\$d/module.prop\")\" = \"\$HOME_MODULE_PROP_HASH\" ] && [ \"\$(rh_hash \"\$d/skip_mount\")\" = \"\$HOME_SKIP_MOUNT_HASH\" ] && [ \"\$(rh_global_hash \"\$HOME_TARGET\")\" = \"\$HOME_PATCH_HASH\" ] && pidof com.samsung.android.mhshome >/dev/null; }\n")
+            append("OV=0; HM=0\n")
+            append("rh_overview_ok && OV=1\n")
+            append("rh_home_ok && HM=1\n")
+            append("printf 'ROOT_UI_HEALTH overview=%s home=%s\\n' \"\$OV\" \"\$HM\"\n")
+        }
+        val result = captureRootScript(
+            script,
+            runTimeoutMs = 20_000L,
+            killGraceMs = 3_000L
+        )
+        return if (!result.timedOut && result.rc == 0) {
+            parseRootSystemUiHealth(result.lines)
+        } else {
+            null
         }
     }
 
