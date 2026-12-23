@@ -1923,11 +1923,16 @@ object RootFlow {
     }
 
     private fun probeSystemUiLiveHealthViaRoot(): SystemUiLiveHealth? {
-        val result = captureRootScript(
-            rootSystemUiHealthScript(),
-            runTimeoutMs = 20_000L,
-            killGraceMs = 3_000L
-        )
+        val result = try {
+            captureRootScript(
+                rootSystemUiHealthScript(),
+                runTimeoutMs = 20_000L,
+                killGraceMs = 3_000L
+            )
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            return null
+        }
         return if (!result.timedOut && result.rc == 0) {
             parseRootSystemUiHealth(result.lines)
         } else {

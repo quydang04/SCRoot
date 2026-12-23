@@ -899,43 +899,52 @@ class MainActivity : Activity() {
         }
         try {
             stateExecutor.execute {
-                while (activityAlive) {
-                    val generation = synchronized(stateRefreshLock) {
-                        if (!stateRefreshRequested) {
-                            stateRefreshWorkerScheduled = false
+                try {
+                    while (activityAlive && !Thread.currentThread().isInterrupted) {
+                        val generation = synchronized(stateRefreshLock) {
+                            if (!stateRefreshRequested) {
+                                stateRefreshWorkerScheduled = false
+                                null
+                            } else {
+                                stateRefreshRequested = false
+                                stateRefreshGeneration.get()
+                            }
+                        } ?: return@execute
+                        val state = try {
+                            existingKsuState()
+                        } catch (_: InterruptedException) {
+                            Thread.currentThread().interrupt()
+                            break
+                        } catch (_: RuntimeException) {
                             null
-                        } else {
-                            stateRefreshRequested = false
-                            stateRefreshGeneration.get()
                         }
-                    } ?: return@execute
-                    val state = try {
-                        existingKsuState()
-                    } catch (_: RuntimeException) {
-                        null
-                    }
-                    mainHandler.post {
-                        if (!activityAlive || generation != stateRefreshGeneration.get()) {
-                            return@post
-                        }
-                        if (pipelineIsActive(
-                                rootFlowRunning = RootFlow.isRunning(),
-                                autoServiceActive = AutoRootService.isActiveInProcess(),
-                                manualGuardActive = ManualFlowGuardService.isActiveInProcess()
-                            )
-                        ) return@post
-                        if (state == null) {
-                            setOverallState("Needs attention", danger, dangerContainer)
-                            setSetupSummary("The current system state could not be checked.", danger)
-                            setButtonEnabled(true, "Check again", primary)
-                        } else {
-                            renderExistingState(state)
+                        if (!activityAlive || Thread.currentThread().isInterrupted) break
+                        mainHandler.post {
+                            if (!activityAlive || generation != stateRefreshGeneration.get()) {
+                                return@post
+                            }
+                            if (pipelineIsActive(
+                                    rootFlowRunning = RootFlow.isRunning(),
+                                    autoServiceActive = AutoRootService.isActiveInProcess(),
+                                    manualGuardActive = ManualFlowGuardService.isActiveInProcess()
+                                )
+                            ) return@post
+                            if (state == null) {
+                                setOverallState("Needs attention", danger, dangerContainer)
+                                setSetupSummary("The current system state could not be checked.", danger)
+                                setButtonEnabled(true, "Check again", primary)
+                            } else {
+                                renderExistingState(state)
+                            }
                         }
                     }
-                }
-                synchronized(stateRefreshLock) {
-                    stateRefreshWorkerScheduled = false
-                    stateRefreshRequested = false
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                } finally {
+                    synchronized(stateRefreshLock) {
+                        stateRefreshWorkerScheduled = false
+                        stateRefreshRequested = false
+                    }
                 }
             }
         } catch (_: RuntimeException) {
