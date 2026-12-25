@@ -67,10 +67,10 @@ object RootFlow {
         "0421cf45ab6b1fb51c7c2b1c8a93a29976c967ab8b0bbfadec1a45fbb66475ec"
     private const val META_MODULE_UNINSTALL_SHA256 =
         "cc0e4342a39f8da1dadf5e96f6b0da1884e7bb10de670cbcb74d4bd4ed3e7e49"
-    private const val HOME_UI_ASSET = "scr01-home-ui-1.7.28.zip"
-    private const val OVERVIEW_UI_ASSET = "scr01-overview-bridge-0.4.36.zip"
+    private const val HOME_UI_ASSET = "scr01-home-ui-1.7.29.zip"
+    private const val OVERVIEW_UI_ASSET = "scr01-overview-bridge-0.4.38.zip"
     private const val HOME_UI_MODULE_ID = "scr01_scroot_menu"
-    private const val HOME_UI_VERSION = "1.7.28"
+    private const val HOME_UI_VERSION = "1.7.29"
     private const val HOME_PACKAGE = "com.samsung.android.mhshome"
     private const val HOME_HEALTH_ACTION = "com.scr01.scroot.action.HOME_HEALTH"
     private const val HOME_HEALTH_PROTOCOL = 1
@@ -82,37 +82,37 @@ object RootFlow {
     private const val HOME_HEALTH_BUILD_KEY = "build_id"
     private const val HOME_HEALTH_BUILD_ID = "scr01-home-1.7.27"
     private const val OVERVIEW_UI_MODULE_ID = "scr01_overview_bridge"
-    private const val OVERVIEW_UI_VERSION = "0.4.36"
+    private const val OVERVIEW_UI_VERSION = "0.4.38"
     private const val OVERVIEW_PACKAGE = "com.sec.android.app.launcher"
     private const val OVERVIEW_HEALTH_URI =
         "content://com.sec.android.app.launcher.scroot.health"
     private const val OVERVIEW_HEALTH_METHOD = "status"
     private const val OVERVIEW_HEALTH_PROTOCOL = 1
     private const val OVERVIEW_HEALTH_BUILD_KEY = "build_id"
-    private const val OVERVIEW_HEALTH_BUILD_ID = "scroverview-0.4.7"
+    private const val OVERVIEW_HEALTH_BUILD_ID = "scroverview-0.4.8"
     private const val HOME_UI_PATCHER_SHA256 =
         "50688c893eab8fcf73277590f1b0486f1ba4a63431f568296ddbd864864d3089"
     private const val HOME_UI_DELTA_SHA256 =
         "18fb9cd306d221841c322d29470d4d0a9efd1be984e008e679e4d3868f581cbb"
     private const val HOME_UI_BOOT_SHA256 =
-        "b6f19382ca21206ed706c5b8fb6a1b7f608e0e7cc7b4f9f1acf0d87f9272be04"
+        "ff371a7f8892c168da069131fe81aaba1ec40a4fef7351e8eb0d4b1c6cab2bab"
     private const val HOME_UI_UNINSTALL_SHA256 =
         "de012db3f34aa294b9bad714f4e022fb1fc7395202a507864ea13b8c4b8784ab"
     private const val HOME_UI_MODULE_PROP_SHA256 =
-        "dc377eb86b02f8d94a95b264e81bbd957d2e10f9b9a9ac19fe25b1a259257f1f"
+        "5bac7bc8599dc2a8f0143218c089e1849651b1414cc3b67729c040fb642514b9"
     private const val HOME_UI_SKIP_MOUNT_SHA256 =
         "139d0bf2668b9eb865fcb2f6dd4e8a48a2c379cebee8e87120cfcb0e064f8afb"
     private const val OVERVIEW_UI_PATCHER_SHA256 = HOME_UI_PATCHER_SHA256
     private const val OVERVIEW_UI_DELTA_SHA256 =
-        "9d7a2260854ca8f5562e15392a1c3c6939775e8a9c5b2aab6409cb1b6799a5f3"
+        "e2a09d592077dff60bd32bdb5bdfe31d6bfc5b926dd22442ecaef8c24805bfcf"
     private const val OVERVIEW_UI_BRIDGE_SHA256 =
-        "e21c90ee1c70c0a3134f532e179bef1cdaaa47105f63fbce4ca850596607258d"
+        "8a59738db8cb328c544c02dc85fbe7582a4718ba0d6aeb3975219ce8be132bcb"
     private const val OVERVIEW_UI_BOOT_SHA256 =
-        "a67129119b1bcdc31f3ca6ae71bd366a1db42244aa082e94f98a39d43e2c3f60"
+        "3b6ed945fe3595de8cad305ce32d60baa708a575955e9c5ad6597d3171392b69"
     private const val OVERVIEW_UI_UNINSTALL_SHA256 =
-        "efacf50f885aa55428fdbd0bc758019356d673ad8e843603f25e2ecaf5bfc3d4"
+        "f400da7a3580a8d57c1e45819f8fcbde0d18277a883bba4400d3497f4c273fb6"
     private const val OVERVIEW_UI_MODULE_PROP_SHA256 =
-        "be1dd7ed27d90e492330ba266ae7fb272fd938a627b6dedde8e6f3f68a678208"
+        "4c469cee691e74e54dc54323ea0d5396f5659dd767377fb42914ba57bf46aae4"
     private const val OVERVIEW_UI_SKIP_MOUNT_SHA256 =
         "c8215616bd942c95d0f03856107f1861402a601d487444a5fdb1817732a4da5b"
     private const val UI_RECEIPT_FILE = "system-ui-integration.receipt"
@@ -123,7 +123,7 @@ object RootFlow {
     private const val HOME_UI_PATCHED_APK_SHA256 =
         "bb226a5f4b7b2fe86b6f24870798a25c605fa123b4d578a69db51c4d50adf1bd"
     private const val SYSTEMUI_PATCHED_APK_SHA256 =
-        "6814f34f7a382ed197b647294ccd166d78556431ec1cb3d914e2736837c6db14"
+        "9cf7faaaf9fbc587c0f15f032b22df4a4a585e3d8a220067b1e493e017bdbda8"
     private val ROOT_UI_HEALTH_LINE = Regex(
         """^ROOT_UI_HEALTH overview=([01]) home=([01])$"""
     )
@@ -143,9 +143,9 @@ object RootFlow {
         "meta-overlayfs-scr01.zip" to
             "df4b4a33c9974eb873e62ad01fa7229e9648cc848d032f6192a89b055cb9528c",
         HOME_UI_ASSET to
-            "0f2e8d8ec02b8ab78fc41f3a32df126d282a2f78242d1dd4f9bf85b33d06cc05",
+            "e2e750b833cdc43f10991d12257e8bcb6c1f0403646bf82ecdbb4e68c2dc7215",
         OVERVIEW_UI_ASSET to
-            "a3bcae90900fd02436108b8644fb5aa9e247816b98fb8fbe4f0c9ee81ce45981"
+            "16be000a8b781fdafbd8dc15d700c7a497bbf5c757d0a0a24a04035d854135d8"
     )
     private const val MAX_BOOT_LOG_BYTES = 2L * 1024 * 1024
     private const val MAX_BOOT_LOG_LINE_CHARS = 4 * 1024

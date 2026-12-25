@@ -240,7 +240,7 @@ class RootSafetyPolicyTest {
         assertTrue(
             RootFlow.overviewHealthSignalsReady(
                 protocol = 1,
-                buildId = "scroverview-0.4.7",
+                buildId = "scroverview-0.4.8",
                 quickstepBound = true,
                 brokerReady = true
             )
@@ -248,7 +248,7 @@ class RootSafetyPolicyTest {
         assertFalse(
             RootFlow.overviewHealthSignalsReady(
                 protocol = 2,
-                buildId = "scroverview-0.4.7",
+                buildId = "scroverview-0.4.8",
                 quickstepBound = true,
                 brokerReady = true
             )
@@ -256,7 +256,7 @@ class RootSafetyPolicyTest {
         assertFalse(
             RootFlow.overviewHealthSignalsReady(
                 protocol = 1,
-                buildId = "scroverview-0.4.7",
+                buildId = "scroverview-0.4.8",
                 quickstepBound = false,
                 brokerReady = true
             )
@@ -264,7 +264,7 @@ class RootSafetyPolicyTest {
         assertFalse(
             RootFlow.overviewHealthSignalsReady(
                 protocol = 1,
-                buildId = "scroverview-0.4.7",
+                buildId = "scroverview-0.4.8",
                 quickstepBound = true,
                 brokerReady = false
             )
@@ -272,7 +272,7 @@ class RootSafetyPolicyTest {
         assertFalse(
             RootFlow.overviewHealthSignalsReady(
                 protocol = 1,
-                buildId = "scroverview-0.4.6",
+                buildId = "scroverview-0.4.7",
                 quickstepBound = true,
                 brokerReady = true
             )
@@ -740,16 +740,16 @@ class RootSafetyPolicyTest {
     @Test
     fun stagedUiCleanupKeepsOnlyCurrentSignedAssets() {
         assertFalse(
-            RootFlow.shouldPruneStagedUiFile("scr01-home-ui-1.7.28.zip")
+            RootFlow.shouldPruneStagedUiFile("scr01-home-ui-1.7.29.zip")
         )
         assertFalse(
-            RootFlow.shouldPruneStagedUiFile("scr01-overview-bridge-0.4.36.zip")
+            RootFlow.shouldPruneStagedUiFile("scr01-overview-bridge-0.4.38.zip")
         )
         assertTrue(
             RootFlow.shouldPruneStagedUiFile("scr01-home-ui-1.7.12.zip")
         )
         assertTrue(
-            RootFlow.shouldPruneStagedUiFile("scr01-overview-bridge-0.4.36.zip.new")
+            RootFlow.shouldPruneStagedUiFile("scr01-overview-bridge-0.4.38.zip.new")
         )
         assertFalse(RootFlow.shouldPruneStagedUiFile("manager.apk"))
         assertFalse(RootFlow.shouldPruneStagedUiFile("scr01-home-ui.zip"))
@@ -761,8 +761,8 @@ class RootSafetyPolicyTest {
             "01234567-89ab-cdef-0123-456789abcdef"
         )
         assertEquals("format=2", receipt.first())
-        assertTrue(receipt.contains("scr01_scroot_menu=1.7.28"))
-        assertTrue(receipt.contains("scr01_overview_bridge=0.4.36"))
+        assertTrue(receipt.contains("scr01_scroot_menu=1.7.29"))
+        assertTrue(receipt.contains("scr01_overview_bridge=0.4.38"))
         assertTrue(receipt.any { it.matches(Regex("home_archive=[0-9a-f]{64}")) })
         assertTrue(receipt.any { it.matches(Regex("overview_archive=[0-9a-f]{64}")) })
         assertEquals(receipt.size, receipt.toSet().size)

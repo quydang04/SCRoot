@@ -540,8 +540,8 @@ fi
         source = verifier.ROOT_FLOW.read_text("utf-8")
         verifier.verify_root_flow_security_invariants(source)
         stale_overview = source.replace(
+            'private const val OVERVIEW_HEALTH_BUILD_ID = "scroverview-0.4.8"',
             'private const val OVERVIEW_HEALTH_BUILD_ID = "scroverview-0.4.7"',
-            'private const val OVERVIEW_HEALTH_BUILD_ID = "scroverview-0.4.6"',
             1,
         )
         stale_home = source.replace(

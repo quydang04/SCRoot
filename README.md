@@ -25,10 +25,11 @@ After sideloading the APK once, it can be used without a computer.
 >
 > If the device fingerprint, kernel, firmware, payload, or manager signature does not match the supported target, SCRoot safely stops the operation.
 
-## Fork changes (1.1.3-fixed)
+## Fork changes (1.1.4-fixed)
 
-This repository (`quydang04/SCRoot`) is a maintained fork of [`hackintoanetwork/SCRoot`](https://github.com/hackintoanetwork/SCRoot) updated to version `1.1.3-fixed` with the following fixes:
+This repository (`quydang04/SCRoot`) is a maintained fork of [`hackintoanetwork/SCRoot`](https://github.com/hackintoanetwork/SCRoot) updated to version `1.1.4-fixed` with the following fixes:
 
+- Optimized native Recents & navigation bridge (`scr01-overview-bridge-0.4.38` / `SCROverview 0.4.8`, built from source under `tools/scroverview/`): fixes the stock Samsung `NAVBAR_SHOOTING` Home button bug (multiple `startActivity(MHSHome)` fires per tap fighting the default launcher) in `NavigationBarFragment.onHomeTouch` and `prepareNavigationBarView`, multi-threaded `scr01-task-bridge` with cached `(pid, starttime)` peer auth and fast low-res `RGB_565` snapshots, fixed 520ms double snapshot fetch bug, singleton `OverviewRuntime` with icon/label & snapshot `LruCache` and speculative prefetch on toggle, zero-flash instant resume with layout reuse, 60fps RenderThread-friendly carousel scaling (removed per-frame `translationZ` and `saveLayer` alpha), instant snap without 32ms lift delay, and parallel swipe-up dismiss
 - Handled `InterruptedException` cleanly in `RootFlow.probeSystemUiLiveHealthViaRoot()` and `MainActivity.refreshExistingStateAsync()` when closing SCRoot during root state checks
 - Added root-verified live UI health fallback on fork-signed builds (`ff492b4`)
 - Supported layered `SystemUI`/`MHSHome` modules (e.g., `scr01_intl_net_icons`, `scr01_wifi_band_nopopup`, `scr01_vietnamese`) and third-party default launchers in UI health verification
@@ -65,10 +66,10 @@ The bundled Home and SystemUI integration modules do not contain Samsung's `MHSH
 
 ## Installation
 
-Download `SCRoot-SCR01-1.1.3-fixed.apk` from the repository's [Releases](../../releases/latest), connect the router with USB debugging enabled, and run:
+Download `SCRoot-SCR01-1.1.4-fixed.apk` from the repository's [Releases](../../releases/latest), connect the router with USB debugging enabled, and run:
 
 ```bash
-adb install -r "SCRoot-SCR01-1.1.3-fixed.apk"
+adb install -r "SCRoot-SCR01-1.1.4-fixed.apk"
 adb shell am start -n com.scr01.scroot/.MainActivity
 ```
 
