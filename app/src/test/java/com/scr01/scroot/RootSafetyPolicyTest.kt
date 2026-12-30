@@ -960,6 +960,18 @@ class RootSafetyPolicyTest {
                     freeKb = 120_000,
                     lowMemory = false,
                     thresholdKb = 250_000
+                ),
+                RootFlow.FallbackSample(
+                    availableKb = 935_000,
+                    freeKb = 115_000,
+                    lowMemory = false,
+                    thresholdKb = 250_000
+                ),
+                RootFlow.FallbackSample(
+                    availableKb = 930_000,
+                    freeKb = 112_000,
+                    lowMemory = false,
+                    thresholdKb = 250_000
                 )
             ),
             minimumFreeKb = 80_000
@@ -972,9 +984,60 @@ class RootSafetyPolicyTest {
             listOf(
                 Triple(1, 0, listOf("available<750000KiB")),
                 Triple(2, 1, emptyList()),
-                Triple(3, 2, emptyList())
+                Triple(3, 2, emptyList()),
+                Triple(4, 3, emptyList()),
+                Triple(5, 4, emptyList())
             ),
             logged
+        )
+    }
+
+    @Test
+    fun memoryFallbackRejectsSharpFreeMemoryDrop() {
+        assertTrue(
+            RootFlow.fallbackMemorySampleIsQuiet(
+                availableKb = 900_000,
+                previousAvailableKb = 900_000,
+                lowMemory = false,
+                thresholdKb = 250_000,
+                freeKb = 120_000,
+                previousFreeKb = 152_000
+            )
+        )
+        assertFalse(
+            RootFlow.fallbackMemorySampleIsQuiet(
+                availableKb = 900_000,
+                previousAvailableKb = 900_000,
+                lowMemory = false,
+                thresholdKb = 250_000,
+                freeKb = 119_000,
+                previousFreeKb = 152_000
+            )
+        )
+    }
+
+    @Test
+    fun postPanicGuardBlocksWarmRebootAfterPanicOrInterruptedSetup() {
+        assertEquals(null, RootFlow.evaluatePostPanicGuard("reboot", false))
+        assertEquals(null, RootFlow.evaluatePostPanicGuard("power_key", false))
+        assertEquals(null, RootFlow.evaluatePostPanicGuard("power_key", true))
+        assertEquals(null, RootFlow.evaluatePostPanicGuard("charger", true))
+        assertTrue(RootFlow.evaluatePostPanicGuard("kernel_panic", false) != null)
+        assertTrue(RootFlow.evaluatePostPanicGuard("watchdog_reset", false) != null)
+        assertTrue(RootFlow.evaluatePostPanicGuard("reboot", true) != null)
+        assertTrue(RootFlow.evaluatePostPanicGuard("", true) != null)
+        assertEquals(
+            AutoRootService.Companion.AutomaticOutcomeKind.POST_PANIC_STOPPED,
+            AutoRootService.classifyAutomaticOutcome(
+                RootFlow.Result(
+                    rooted = false,
+                    moduleLoaded = false,
+                    managerCrowned = false,
+                    userspaceReady = false,
+                    exploitAttempted = false,
+                    postPanicBlocked = true
+                )
+            )
         )
     }
 
@@ -1111,13 +1174,13 @@ class RootSafetyPolicyTest {
             0.001
         )
         assertEquals(
-            120.0,
+            140.0,
             RootFlow.earlyBootQuietDeadline(RootFlow.ExecutionMode.MANUAL, 30.0),
             0.001
         )
         assertEquals(
-            140.0,
-            RootFlow.earlyBootQuietDeadline(RootFlow.ExecutionMode.MANUAL, 110.0),
+            160.0,
+            RootFlow.earlyBootQuietDeadline(RootFlow.ExecutionMode.MANUAL, 130.0),
             0.001
         )
         assertEquals(

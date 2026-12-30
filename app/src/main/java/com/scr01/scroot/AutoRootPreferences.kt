@@ -44,6 +44,8 @@ object AutoRootPreferences {
     const val STATUS_SUCCESS = "success"
     const val STATUS_SAFE_FAILURE = "safe_failure"
     const val STATUS_REBOOT_REQUIRED = "reboot_required"
+    const val STATUS_KP_GUARD_STOPPED = "kp_guard_stopped"
+    const val STATUS_COLD_BOOT_CLEARED = "cold_boot_cleared"
 
     data class Attempt(
         val status: String,
@@ -100,7 +102,8 @@ object AutoRootPreferences {
     }
 
     internal fun normalizedExploitStatus(status: String?): String? = when (status) {
-        STATUS_RUNNING, STATUS_SUCCESS, STATUS_REBOOT_REQUIRED -> status
+        STATUS_RUNNING, STATUS_SUCCESS, STATUS_REBOOT_REQUIRED,
+        STATUS_KP_GUARD_STOPPED, STATUS_COLD_BOOT_CLEARED -> status
         null -> null
         else -> STATUS_REBOOT_REQUIRED
     }
@@ -460,5 +463,33 @@ object AutoRootPreferences {
         STATUS_REBOOT_REQUIRED
     } else {
         STATUS_SAFE_FAILURE
+    }
+
+    fun previousBootExploitInterrupted(context: Context): Boolean {
+        val bootId = currentBootId() ?: return false
+        val preferences = prefs(context)
+        val prevBootId = preferences.getString(KEY_EXPLOIT_BOOT_ID, null) ?: return false
+        if (prevBootId == bootId) return false
+        return preferences.getString(KEY_EXPLOIT_STATUS, null) == STATUS_RUNNING
+    }
+
+    @SuppressLint("ApplySharedPref")
+    @Synchronized
+    fun acknowledgePreviousBootExploit(
+        context: Context,
+        status: String,
+        detail: String
+    ): Boolean {
+        val bootId = currentBootId() ?: return false
+        val preferences = prefs(context)
+        val prevBootId = preferences.getString(KEY_EXPLOIT_BOOT_ID, null) ?: return false
+        if (prevBootId == bootId) return false
+        if (preferences.getString(KEY_EXPLOIT_STATUS, null) != STATUS_RUNNING) return false
+        if (status != STATUS_KP_GUARD_STOPPED && status != STATUS_COLD_BOOT_CLEARED) return false
+        return preferences.edit()
+            .putString(KEY_EXPLOIT_STATUS, status)
+            .putString(KEY_EXPLOIT_DETAIL, boundedDetail(detail))
+            .putLong(KEY_EXPLOIT_FINISHED_AT, System.currentTimeMillis())
+            .commit()
     }
 }

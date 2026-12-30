@@ -153,22 +153,23 @@ object RootFlow {
     private const val MAX_CAPTURE_CHARS = 4 * 1024 * 1024
     private const val MAX_CAPTURE_LINE_CHARS = 16 * 1024
 
-    private const val MIN_EXPLOIT_UPTIME_S = 70.0
+    private const val MIN_EXPLOIT_UPTIME_S = 90.0
     internal const val MAX_EXPLOIT_UPTIME_S = 240.0
-    private const val TARGET_QUIET_UPTIME_S = 120.0
+    private const val TARGET_QUIET_UPTIME_S = 140.0
     private const val AUTO_TARGET_QUIET_UPTIME_S = 180.0
     private const val AUTO_EXECUTION_CLASS_WAIT_MS = 10_000L
     private const val AUTO_EXECUTION_CLASS_POLL_MS = 500L
     private const val QUIET_WAIT_EXTENSION_S = 30.0
     private const val POST_PREP_QUIET_TIMEOUT_S = 20.0
     private const val PSI_SAMPLE_MS = 2_000L
-    private const val PSI_QUIET_WINDOWS = 2
+    private const val PSI_QUIET_WINDOWS = 4
 
     private const val MAX_PSI_SOME_STALL_PERCENT = 2.5
     private const val MAX_PSI_FULL_STALL_PERCENT = 0.5
     private const val MIN_AVAILABLE_KB = 750_000L
     private const val FALLBACK_AVAILABLE_HEADROOM_KB = 256L * 1024
     private const val FALLBACK_MAX_DROP_KB = 96L * 1024
+    private const val FALLBACK_MAX_FREE_DROP_KB = 32L * 1024
     private const val CONDITION_FREE_KB = 400_000L
     private const val HARD_FREE_FLOOR_KB = 80_000L
     private val bootLogLock = Any()
@@ -1387,17 +1388,69 @@ object RootFlow {
             "allocstall=${delta(before.allocstall, after.allocstall)}"
     }
 
+    internal fun readBootReason(): String {
+        return try {
+            val process = ProcessBuilder("/system/bin/getprop", "ro.boot.bootreason")
+                .redirectErrorStream(true)
+                .start()
+            val finished = process.waitFor(2_000L, TimeUnit.MILLISECONDS)
+            if (!finished) {
+                process.destroyForcibly()
+                return ""
+            }
+            process.inputStream.bufferedReader().use { it.readText() }
+                .trim()
+                .lowercase(java.util.Locale.US)
+        } catch (_: Exception) {
+            ""
+        }
+    }
+
+    internal fun isPanicBootReason(reason: String): Boolean {
+        val norm = reason.trim().lowercase(java.util.Locale.US)
+        return norm.contains("panic") || norm.contains("watchdog") || norm.contains("wdt")
+    }
+
+    internal fun isColdPowerOnReason(reason: String): Boolean {
+        val norm = reason.trim().lowercase(java.util.Locale.US)
+        return norm == "power_key" ||
+            norm == "pwrkey" ||
+            norm == "keypad" ||
+            norm == "charger" ||
+            norm == "usb" ||
+            norm == "rtc" ||
+            norm == "cold"
+    }
+
+    internal fun evaluatePostPanicGuard(
+        bootReason: String,
+        prevExploitInterrupted: Boolean
+    ): String? {
+        val norm = bootReason.trim().lowercase(java.util.Locale.US)
+        if (isPanicBootReason(norm)) {
+            return "Previous boot ended in kernel panic/watchdog ($norm)"
+        }
+        if (prevExploitInterrupted && !isColdPowerOnReason(norm)) {
+            return "Previous boot ended during root setup (bootreason=${norm.ifBlank { "unknown" }})"
+        }
+        return null
+    }
+
     internal fun fallbackMemorySampleIsQuiet(
         availableKb: Long,
         previousAvailableKb: Long?,
         lowMemory: Boolean,
-        thresholdKb: Long
+        thresholdKb: Long,
+        freeKb: Long = 0L,
+        previousFreeKb: Long? = null
     ): Boolean {
         val enoughHeadroom = availableKb >= MIN_AVAILABLE_KB &&
             availableKb >= thresholdKb + FALLBACK_AVAILABLE_HEADROOM_KB
-        val stable = previousAvailableKb == null ||
+        val stableAvailable = previousAvailableKb == null ||
             availableKb >= previousAvailableKb - FALLBACK_MAX_DROP_KB
-        return enoughHeadroom && stable && !lowMemory
+        val stableFree = previousFreeKb == null ||
+            freeKb >= previousFreeKb - FALLBACK_MAX_FREE_DROP_KB
+        return enoughHeadroom && stableAvailable && stableFree && !lowMemory
     }
 
     internal fun nativeEntryMemoryIsSafe(memory: MemoryState): Boolean =
@@ -1450,6 +1503,7 @@ object RootFlow {
         ) -> Unit = { _, _, _, _ -> }
     ): FallbackWaitResult {
         var previousAvailableKb: Long? = null
+        var previousFreeKb: Long? = null
         var consecutiveQuiet = 0
         var window = 0
         var lastViolations: List<String> = emptyList()
@@ -1462,10 +1516,12 @@ object RootFlow {
                 minimumFreeKb = minimumFreeKb
             )
             val quiet = fallbackMemorySampleIsQuiet(
-                sample.availableKb,
-                previousAvailableKb,
-                sample.lowMemory,
-                sample.thresholdKb
+                availableKb = sample.availableKb,
+                previousAvailableKb = previousAvailableKb,
+                lowMemory = sample.lowMemory,
+                thresholdKb = sample.thresholdKb,
+                freeKb = sample.freeKb,
+                previousFreeKb = previousFreeKb
             ) && (minimumFreeKb <= 0 || sample.freeKb >= minimumFreeKb)
             consecutiveQuiet = if (quiet) consecutiveQuiet + 1 else 0
             window++
@@ -1475,6 +1531,7 @@ object RootFlow {
                 return FallbackWaitResult(passed = true, lastViolations = emptyList())
             }
             previousAvailableKb = sample.availableKb
+            previousFreeKb = sample.freeKb
         }
         return FallbackWaitResult(passed = false, lastViolations = lastViolations)
     }
@@ -1710,7 +1767,8 @@ object RootFlow {
         val exploitAttempted: Boolean,
         val systemUiIntegrated: Boolean = false,
         val systemUiDeferred: Boolean = false,
-        val memorySafetyBlocked: Boolean = false
+        val memorySafetyBlocked: Boolean = false,
+        val postPanicBlocked: Boolean = false
     )
 
     internal fun isUserUnlockedForSystemUi(ctx: Context): Boolean {
@@ -2212,6 +2270,34 @@ object RootFlow {
 
         log("[1/3] CVE-2022-38181 Mali kernel exploit")
         var rooted = rootReady(rootsh)
+        if (!rooted) {
+            val bootReason = readBootReason()
+            val prevInterrupted = AutoRootPreferences.previousBootExploitInterrupted(ctx)
+            if (prevInterrupted && !isPanicBootReason(bootReason) && isColdPowerOnReason(bootReason)) {
+                AutoRootPreferences.acknowledgePreviousBootExploit(
+                    ctx,
+                    AutoRootPreferences.STATUS_COLD_BOOT_CLEARED,
+                    "cleared on cold boot ($bootReason)"
+                )
+                log("  [INFO] Cleared interrupted prior-boot root marker after cold boot ($bootReason)")
+            }
+            val panicGuardReason = evaluatePostPanicGuard(bootReason, prevInterrupted)
+            if (panicGuardReason != null) {
+                if (executionMode == ExecutionMode.AUTO) {
+                    if (prevInterrupted) {
+                        AutoRootPreferences.acknowledgePreviousBootExploit(
+                            ctx,
+                            AutoRootPreferences.STATUS_KP_GUARD_STOPPED,
+                            panicGuardReason
+                        )
+                    }
+                    log("  [BLOCKED] Post-panic warm-reboot guard: $panicGuardReason. Power off completely for 5-10s before powering back on.")
+                    return Result(false, false, false, false, false, postPanicBlocked = true)
+                } else {
+                    log("  [WARNING] Post-panic state detected ($panicGuardReason). Proceeding only because manual mode was requested; a full cold power-off (5-10s) is strongly recommended.")
+                }
+            }
+        }
         val recordedAttempt = AutoRootPreferences.currentExploitAttempt(ctx)
         if (!rooted && recordedAttempt != null) {
             log(
@@ -2385,8 +2471,8 @@ object RootFlow {
             }
             tries++
             log("  executing /dev/mali0 exploit — buffering trace to protect the allocator")
-            log("  pausing screen and file writes for a 750ms settle...")
-            Thread.sleep(750)
+            log("  pausing screen and file writes for a 1500ms settle...")
+            Thread.sleep(1_500)
             val run = execBuffered(exploit, timeoutMs = 60_000, interruptible = false)
 
             log("  ── device-side trace (buffered) ──")

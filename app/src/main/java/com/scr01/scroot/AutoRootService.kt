@@ -86,6 +86,7 @@ class AutoRootService : Service() {
             EXPLOIT_FAILED_REBOOT,
             PARTIAL_ROOT_REBOOT,
             LAUNCHER_REPAIR,
+            POST_PANIC_STOPPED,
             MEMORY_SAFETY_STOPPED,
             PREFLIGHT_STOPPED,
             USERSPACE_ATTENTION
@@ -119,6 +120,8 @@ class AutoRootService : Service() {
                 result.rooted && result.moduleLoaded && result.userspaceReady &&
                     result.managerCrowned && !result.systemUiIntegrated ->
                     AutomaticOutcomeKind.LAUNCHER_REPAIR
+                !result.rooted && !result.exploitAttempted && result.postPanicBlocked ->
+                    AutomaticOutcomeKind.POST_PANIC_STOPPED
                 !result.rooted && !result.exploitAttempted && result.memorySafetyBlocked ->
                     AutomaticOutcomeKind.MEMORY_SAFETY_STOPPED
                 !result.rooted && !result.exploitAttempted ->
@@ -539,6 +542,23 @@ class AutoRootService : Service() {
                     finishService(
                         "Launcher setup needs repair",
                         "Open SCRoot to repair the Apps screen and Root menu.",
+                        false
+                    )
+                }
+                AutomaticOutcomeKind.POST_PANIC_STOPPED -> {
+                    if (!persistAutomaticOutcome(
+                            AutoRootPreferences.STATUS_REBOOT_REQUIRED,
+                            "Post-panic guard stopped auto-root; power off completely for 5-10s"
+                        )
+                    ) return
+                    appendAutoLog("[BLOCKED] Post-panic warm-reboot guard paused auto-root; power off completely for 5-10s")
+                    BootTraceBus.complete(
+                        success = false,
+                        completionDetail = "Paused after previous crash — power off completely for 5-10s"
+                    )
+                    finishService(
+                        "Auto-root paused after panic",
+                        "Power off completely for 5-10s, then turn on again.",
                         false
                     )
                 }
