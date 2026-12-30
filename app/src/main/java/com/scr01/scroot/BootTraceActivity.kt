@@ -142,6 +142,7 @@ class BootTraceActivity : Activity(), BootTraceBus.Listener {
     private var activityAlive = true
     private var focusRecorded = false
     private var minimumUptimeDeadlineElapsedMs: Long? = null
+    private var uiFrozen = false
     @Volatile private var acceptingTraceEvents = false
 
     private val flushRunnable = object : Runnable {
@@ -155,7 +156,7 @@ class BootTraceActivity : Activity(), BootTraceBus.Listener {
 
     private val timerRunnable = object : Runnable {
         override fun run() {
-            if (!activityAlive || !::elapsed.isInitialized) return
+            if (!activityAlive || uiFrozen || !::elapsed.isInitialized) return
             val seconds = ((SystemClock.elapsedRealtime() - startedAt) / 1_000L)
                 .coerceAtLeast(0L)
             elapsed.text = String.format(
@@ -165,7 +166,7 @@ class BootTraceActivity : Activity(), BootTraceBus.Listener {
                 seconds % 60L
             )
             refreshMinimumUptimeCountdown()
-            if (runState == BootTraceBus.RunState.RUNNING) {
+            if (runState == BootTraceBus.RunState.RUNNING && !uiFrozen) {
                 handler.postDelayed(this, 1_000L)
             }
         }
@@ -501,7 +502,9 @@ class BootTraceActivity : Activity(), BootTraceBus.Listener {
 
         applySnapshot(snapshot, force = true)
         handler.removeCallbacks(timerRunnable)
-        handler.post(timerRunnable)
+        if (!uiFrozen) {
+            handler.post(timerRunnable)
+        }
     }
 
     override fun onStop() {
@@ -578,6 +581,35 @@ class BootTraceActivity : Activity(), BootTraceBus.Listener {
         }
     }
 
+    override fun onUiFreezeChanged(frozen: Boolean) {
+        runOnUiThread {
+            if (!activityAlive || isFinishing || isDestroyed) return@runOnUiThread
+            if (uiFrozen == frozen) return@runOnUiThread
+            if (frozen) {
+                drainTraceEvents()
+                while (pending.isNotEmpty()) {
+                    flushPending()
+                }
+                uiFrozen = true
+                handler.removeCallbacks(timerRunnable)
+                handler.removeCallbacks(flushRunnable)
+                flushScheduled = false
+            } else {
+                uiFrozen = false
+                if (acceptingTraceEvents) {
+                    if (pending.isNotEmpty() && !flushScheduled) {
+                        flushScheduled = true
+                        handler.postDelayed(flushRunnable, FLUSH_DELAY_MS)
+                    }
+                    if (runState == BootTraceBus.RunState.RUNNING) {
+                        handler.removeCallbacks(timerRunnable)
+                        handler.post(timerRunnable)
+                    }
+                }
+            }
+        }
+    }
+
     private fun applySnapshot(snapshot: BootTraceBus.Snapshot, force: Boolean = false) {
         if (!force && loadedGeneration == snapshot.generation) {
             renderStage(snapshot.stage)
@@ -591,12 +623,18 @@ class BootTraceActivity : Activity(), BootTraceBus.Listener {
             .takeIf { it > 0L }
             ?: SystemClock.elapsedRealtime()
         runState = snapshot.state
+        uiFrozen = snapshot.uiFrozen
         currentStage = BootTraceBus.Stage.BOOT
         minimumUptimeDeadlineElapsedMs = null
         pending.clear()
         terminal.text = ""
         dismissScheduled = false
         handler.removeCallbacks(dismissRunnable)
+        if (uiFrozen) {
+            handler.removeCallbacks(timerRunnable)
+            handler.removeCallbacks(flushRunnable)
+            flushScheduled = false
+        }
         screen.alpha = 1f
 
         enqueue(
@@ -638,7 +676,7 @@ class BootTraceActivity : Activity(), BootTraceBus.Listener {
         }
         while (pending.size >= MAX_PENDING_LINES) pending.removeFirst()
         pending.addLast(line)
-        if (!flushScheduled) {
+        if (!flushScheduled && !uiFrozen) {
             flushScheduled = true
             handler.postDelayed(flushRunnable, FLUSH_DELAY_MS)
         }
@@ -670,10 +708,10 @@ class BootTraceActivity : Activity(), BootTraceBus.Listener {
             val amount = layout.getLineTop(terminal.lineCount) - terminal.height
             terminal.scrollTo(0, amount.coerceAtLeast(0))
         }
-        if (pending.isNotEmpty()) {
+        if (pending.isNotEmpty() && !uiFrozen) {
             flushScheduled = true
             handler.postDelayed(flushRunnable, FLUSH_DELAY_MS)
-        } else if (runState == BootTraceBus.RunState.SUCCESS) {
+        } else if (pending.isEmpty() && runState == BootTraceBus.RunState.SUCCESS) {
             scheduleSuccessDismiss()
         }
     }
@@ -760,6 +798,7 @@ class BootTraceActivity : Activity(), BootTraceBus.Listener {
 
     private fun renderCompletion(state: BootTraceBus.RunState, detail: String) {
         runState = state
+        uiFrozen = false
         handler.removeCallbacks(timerRunnable)
         if (state != BootTraceBus.RunState.RUNNING) {
             setTraceNavigationHidden(false)

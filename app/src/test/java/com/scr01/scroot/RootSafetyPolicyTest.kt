@@ -1000,7 +1000,7 @@ class RootSafetyPolicyTest {
                 previousAvailableKb = 900_000,
                 lowMemory = false,
                 thresholdKb = 250_000,
-                freeKb = 120_000,
+                freeKb = 135_616,
                 previousFreeKb = 152_000
             )
         )
@@ -1010,10 +1010,121 @@ class RootSafetyPolicyTest {
                 previousAvailableKb = 900_000,
                 lowMemory = false,
                 thresholdKb = 250_000,
-                freeKb = 119_000,
+                freeKb = 135_615,
                 previousFreeKb = 152_000
             )
         )
+    }
+
+    @Test
+    fun postPreconditionFloorRequires180MiBFreeAnd750MiBAvailable() {
+        assertTrue(
+            RootFlow.postPreconditionMemoryIsSafe(
+                RootFlow.MemoryState(
+                    freeKb = 180_000,
+                    availableKb = 750_000,
+                    cachedKb = 500_000
+                )
+            )
+        )
+        assertFalse(
+            RootFlow.postPreconditionMemoryIsSafe(
+                RootFlow.MemoryState(
+                    freeKb = 179_999,
+                    availableKb = 950_000,
+                    cachedKb = 500_000
+                )
+            )
+        )
+        assertFalse(
+            RootFlow.postPreconditionMemoryIsSafe(
+                RootFlow.MemoryState(
+                    freeKb = 260_000,
+                    availableKb = 749_999,
+                    cachedKb = 500_000
+                )
+            )
+        )
+    }
+
+    @Test
+    fun settleMemoryStableRejectsDropDuringPreLaunchSettle() {
+        val before = RootFlow.MemoryState(
+            freeKb = 260_000,
+            availableKb = 1_000_000,
+            cachedKb = 800_000
+        )
+        assertTrue(
+            RootFlow.settleMemoryStable(
+                before = before,
+                after = before.copy(freeKb = 243_616, availableKb = 967_232),
+                requirePostPrepFloor = true
+            )
+        )
+        assertFalse(
+            RootFlow.settleMemoryStable(
+                before = before,
+                after = before.copy(freeKb = 243_615),
+                requirePostPrepFloor = true
+            )
+        )
+        assertFalse(
+            RootFlow.settleMemoryStable(
+                before = before,
+                after = before.copy(availableKb = 967_231),
+                requirePostPrepFloor = true
+            )
+        )
+        assertFalse(
+            RootFlow.settleMemoryStable(
+                before = RootFlow.MemoryState(185_000, 900_000, 600_000),
+                after = RootFlow.MemoryState(179_000, 894_000, 600_000),
+                requirePostPrepFloor = true
+            )
+        )
+        assertTrue(
+            RootFlow.settleMemoryStable(
+                before = RootFlow.MemoryState(185_000, 900_000, 600_000),
+                after = RootFlow.MemoryState(179_000, 894_000, 600_000),
+                requirePostPrepFloor = false
+            )
+        )
+    }
+
+    @Test
+    fun traceBusUiFreezeNotifiesListenersAndResetsOnBeginAndComplete() {
+        val events = mutableListOf<Boolean>()
+        val listener = object : BootTraceBus.Listener {
+            override fun onTraceReset(snapshot: BootTraceBus.Snapshot) {}
+            override fun onTraceLine(line: BootTraceBus.Line) {}
+            override fun onTraceFinished(state: BootTraceBus.RunState, detail: String) {}
+            override fun onUiFreezeChanged(frozen: Boolean) {
+                events.add(frozen)
+            }
+        }
+        val originalClock = BootTraceBus.elapsedClock
+        BootTraceBus.elapsedClock = { 1_000L }
+        val snapshot = BootTraceBus.register(listener)
+        try {
+            assertFalse(snapshot.uiFrozen)
+            BootTraceBus.setUiFrozen(true)
+            assertTrue(BootTraceBus.isUiFrozen())
+            BootTraceBus.begin()
+            assertFalse(BootTraceBus.isUiFrozen())
+            BootTraceBus.setUiFrozen(true)
+            BootTraceBus.setUiFrozen(true)
+            assertTrue(BootTraceBus.isUiFrozen())
+            BootTraceBus.setUiFrozen(false)
+            assertFalse(BootTraceBus.isUiFrozen())
+            assertEquals(listOf(true, true, false), events)
+            BootTraceBus.setUiFrozen(true)
+            BootTraceBus.complete(success = true, completionDetail = "done")
+            assertFalse(BootTraceBus.isUiFrozen())
+        } finally {
+            BootTraceBus.setUiFrozen(false)
+            BootTraceBus.unregister(listener)
+            BootTraceBus.elapsedClock = originalClock
+        }
     }
 
     @Test

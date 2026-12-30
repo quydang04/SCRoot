@@ -184,4 +184,15 @@ class BootTracePresentationTest {
         )
         assertTrue(lines.none { it.countdownDeadlineElapsedMs != null })
     }
+
+    @Test
+    fun parsesCommaDecimalMinimumUptimeCountdownForNonUsLocales() {
+        val raw = "early-boot: waiting 66,6s for minimum uptime"
+        assertEquals(66_600L, BootTracePresentation.minimumUptimeWaitMs(raw))
+        val line = BootTracePresentation.render(raw)
+        requireNotNull(line)
+        assertEquals("[WAIT] 67s remaining. Do not touch.", line.text)
+        assertEquals(BootTraceBus.Stage.MEMORY, line.stage)
+        assertEquals(BootTraceBus.Tone.CAUTION, line.tone)
+    }
 }

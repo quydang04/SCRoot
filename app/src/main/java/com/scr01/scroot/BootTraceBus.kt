@@ -45,13 +45,15 @@ object BootTraceBus {
         val state: RunState,
         val stage: Stage,
         val detail: String,
-        val lines: List<Line>
+        val lines: List<Line>,
+        val uiFrozen: Boolean = false
     )
 
     interface Listener {
         fun onTraceReset(snapshot: Snapshot)
         fun onTraceLine(line: Line)
         fun onTraceFinished(state: RunState, detail: String)
+        fun onUiFreezeChanged(frozen: Boolean) {}
     }
 
     private const val MAX_LINES = 1_200
@@ -64,16 +66,38 @@ object BootTraceBus {
     private var state = RunState.IDLE
     private var stage = Stage.BOOT
     private var detail = ""
+    @Volatile
+    private var uiFrozen = false
+    internal var elapsedClock: () -> Long = { android.os.SystemClock.elapsedRealtime() }
+
+    fun isUiFrozen(): Boolean = uiFrozen
+
+    fun setUiFrozen(frozen: Boolean) {
+        val callbacks: List<Listener>
+        synchronized(lock) {
+            if (uiFrozen == frozen) return
+            uiFrozen = frozen
+            callbacks = listeners.toList()
+        }
+        callbacks.forEach { listener ->
+            try {
+                listener.onUiFreezeChanged(frozen)
+            } catch (_: RuntimeException) {
+
+            }
+        }
+    }
 
     fun begin() {
         val callbacks: List<Listener>
         val snapshot: Snapshot
         synchronized(lock) {
             generation += 1
-            startedAtElapsedMs = android.os.SystemClock.elapsedRealtime()
+            startedAtElapsedMs = elapsedClock()
             state = RunState.RUNNING
             stage = Stage.BOOT
             detail = "Waiting for the device safety gate"
+            uiFrozen = false
             lines.clear()
             callbacks = listeners.toList()
             snapshot = snapshotLocked()
@@ -136,6 +160,7 @@ object BootTraceBus {
         synchronized(lock) {
             if (!acceptsPublishedEvents(state)) return
             state = terminalState
+            uiFrozen = false
             if (success) stage = Stage.DONE
             detail = completionDetail
             callbacks = listeners.toList()
@@ -166,7 +191,8 @@ object BootTraceBus {
         state = state,
         stage = stage,
         detail = detail,
-        lines = lines.toList()
+        lines = lines.toList(),
+        uiFrozen = uiFrozen
     )
 
     internal fun trimLine(line: String): String =
@@ -214,7 +240,7 @@ object BootTracePresentation {
     private val memoryField = Regex("""\b(free|available|cached)=(\d+)KiB""")
     private val stableField = Regex("""\bstable=(\d+/\d+)""")
     private val minimumUptimeWait = Regex(
-        """\bwaiting\s+([0-9]+(?:\.[0-9]+)?)s\s+for\s+minimum\s+uptime\b""",
+        """\bwaiting\s+([0-9]+(?:[.,][0-9]+)?)s\s+for\s+minimum\s+uptime\b""",
         RegexOption.IGNORE_CASE
     )
 
@@ -346,10 +372,12 @@ object BootTracePresentation {
         line.text == ALLOCATOR_READY
 
     internal fun minimumUptimeWaitMs(raw: String): Long? =
-        minimumUptimeWait.find(bounded(raw))?.groupValues?.get(1)?.toDoubleOrNull()?.let {
-            if (!it.isFinite()) return@let null
-            (it * 1_000.0).toLong().coerceIn(0L, MAX_COUNTDOWN_MS)
-        }
+        minimumUptimeWait.find(bounded(raw))?.groupValues?.get(1)
+            ?.replace(',', '.')
+            ?.toDoubleOrNull()?.let {
+                if (!it.isFinite()) return@let null
+                (it * 1_000.0).toLong().coerceIn(0L, MAX_COUNTDOWN_MS)
+            }
 
     internal fun minimumUptimeCountdownText(remainingMs: Long): String =
         if (remainingMs > 0L) {

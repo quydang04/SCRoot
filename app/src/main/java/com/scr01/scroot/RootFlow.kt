@@ -168,9 +168,10 @@ object RootFlow {
     private const val MAX_PSI_FULL_STALL_PERCENT = 0.5
     private const val MIN_AVAILABLE_KB = 750_000L
     private const val FALLBACK_AVAILABLE_HEADROOM_KB = 256L * 1024
-    private const val FALLBACK_MAX_DROP_KB = 96L * 1024
-    private const val FALLBACK_MAX_FREE_DROP_KB = 32L * 1024
+    private const val FALLBACK_MAX_DROP_KB = 32L * 1024
+    private const val FALLBACK_MAX_FREE_DROP_KB = 16L * 1024
     private const val CONDITION_FREE_KB = 400_000L
+    private const val POST_PREP_FREE_FLOOR_KB = 180_000L
     private const val HARD_FREE_FLOOR_KB = 80_000L
     private val bootLogLock = Any()
     private val flowRunning = AtomicBoolean(false)
@@ -295,6 +296,17 @@ object RootFlow {
         }
         if (current.exists() && !current.renameTo(previous)) {
             FileOutputStream(current, false).use { }
+        }
+    }
+
+    private fun syncBootLog(ctx: Context) {
+        synchronized(bootLogLock) {
+            try {
+                val current = File(ctx.filesDir, "boot.log")
+                if (current.isFile) {
+                    java.io.RandomAccessFile(current, "rw").use { it.fd.sync() }
+                }
+            } catch (_: Exception) {}
         }
     }
 
@@ -1457,6 +1469,20 @@ object RootFlow {
         memory.freeKb >= HARD_FREE_FLOOR_KB &&
             memory.availableKb >= MIN_AVAILABLE_KB
 
+    internal fun postPreconditionMemoryIsSafe(memory: MemoryState): Boolean =
+        memory.freeKb >= POST_PREP_FREE_FLOOR_KB &&
+            memory.availableKb >= MIN_AVAILABLE_KB
+
+    internal fun settleMemoryStable(
+        before: MemoryState,
+        after: MemoryState,
+        requirePostPrepFloor: Boolean
+    ): Boolean =
+        nativeEntryMemoryIsSafe(after) &&
+            (!requirePostPrepFloor || postPreconditionMemoryIsSafe(after)) &&
+            after.freeKb >= before.freeKb - FALLBACK_MAX_FREE_DROP_KB &&
+            after.availableKb >= before.availableKb - FALLBACK_MAX_DROP_KB
+
     internal data class FallbackSample(
         val availableKb: Long,
         val freeKb: Long,
@@ -1627,7 +1653,7 @@ object RootFlow {
         val waitMs = ((notBeforeUptimeS - uptime) * 1000.0)
             .toLong().coerceAtLeast(0L)
         if (waitMs > 0L) {
-            log("  $label: waiting ${"%.1f".format(waitMs / 1000.0)}s for minimum uptime")
+            log("  $label: waiting ${"%.1f".format(java.util.Locale.US, waitMs / 1000.0)}s for minimum uptime")
         }
         if (warnAgainstInteraction && waitMs == 0L) {
 
@@ -1683,10 +1709,10 @@ object RootFlow {
             window++
             consecutiveQuiet = if (quiet) consecutiveQuiet + 1 else 0
             log(
-                "  [psi] $label#$window some=${"%.2f".format(somePercent)}% " +
-                    "full=${"%.2f".format(fullPercent)}% " +
-                    "avg10=${"%.2f".format(current.someAvg10)}/" +
-                    "${"%.2f".format(current.fullAvg10)} " +
+                "  [psi] $label#$window some=${"%.2f".format(java.util.Locale.US, somePercent)}% " +
+                    "full=${"%.2f".format(java.util.Locale.US, fullPercent)}% " +
+                    "avg10=${"%.2f".format(java.util.Locale.US, current.someAvg10)}/" +
+                    "${"%.2f".format(java.util.Locale.US, current.fullAvg10)} " +
                     "free=${memory.freeKb}KiB " +
                     "available=${memory.availableKb}KiB " +
                     "quiet=$consecutiveQuiet/$PSI_QUIET_WINDOWS"
@@ -2323,7 +2349,7 @@ object RootFlow {
         var uptime = uptimeSeconds()
         val vmBefore = vmState()
         log("  preflight: free=${memory.freeKb}KiB available=${memory.availableKb}KiB " +
-            "cached=${memory.cachedKb}KiB uptime=${"%.1f".format(uptime)}s")
+            "cached=${memory.cachedKb}KiB uptime=${"%.1f".format(java.util.Locale.US, uptime)}s")
         var execution = executionClass()
         log("  preflight: cgroup=${execution.first}")
         log("  cgroup: ${execution.second}")
@@ -2344,7 +2370,7 @@ object RootFlow {
                 execution = executionClass()
             }
             uptime = uptimeSeconds()
-            log("  preflight: cgroup=${execution.first} uptime=${"%.1f".format(uptime)}s")
+            log("  preflight: cgroup=${execution.first} uptime=${"%.1f".format(java.util.Locale.US, uptime)}s")
         }
         if (!rooted && !executionClassAllowed(executionMode, execution.first)) {
             log(
@@ -2387,13 +2413,15 @@ object RootFlow {
             uptime = uptimeSeconds()
             memory = memoryState()
             log("  quiet-window: free=${memory.freeKb}KiB " +
-                "available=${memory.availableKb}KiB uptime=${"%.1f".format(uptime)}s")
+                "available=${memory.availableKb}KiB uptime=${"%.1f".format(java.util.Locale.US, uptime)}s")
             if (memory.availableKb < MIN_AVAILABLE_KB) {
                 log("  [ERROR] MemAvailable is below the safety floor after waiting.")
                 return Result(false, false, false, false, false, memorySafetyBlocked = true)
             }
         }
+        var ranPrecondition = false
         if (!rooted && memory.freeKb in 1 until CONDITION_FREE_KB) {
+            ranPrecondition = true
             log("  allocator stabilization — 256MB reclaim precondition")
             val prepared = capture(memoryPrepare, "256", timeoutMs = 20_000)
             prepared.lines.filter { it.isNotBlank() }
@@ -2406,8 +2434,8 @@ object RootFlow {
             memory = memoryState()
             log("  post-precondition: free=${memory.freeKb}KiB " +
                 "available=${memory.availableKb}KiB")
-            if (memory.freeKb in 1 until HARD_FREE_FLOOR_KB) {
-                log("  [ERROR] MemFree did not recover above the measured 80MB safety floor.")
+            if (memory.freeKb in 1 until POST_PREP_FREE_FLOOR_KB) {
+                log("  [ERROR] MemFree did not recover above the 180MB safety floor.")
                 log("  The exploit will not run. Reboot before trying again.")
                 return Result(false, false, false, false, false, memorySafetyBlocked = true)
             }
@@ -2421,7 +2449,7 @@ object RootFlow {
                     uptimeSeconds(),
                     postPrepDeadline,
                     "post-precondition",
-                    HARD_FREE_FLOOR_KB
+                    POST_PREP_FREE_FLOOR_KB
                 )) {
                 return Result(false, false, false, false, false, memorySafetyBlocked = true)
             }
@@ -2429,7 +2457,7 @@ object RootFlow {
         }
         uptime = uptimeSeconds()
         val finalExecution = executionClass()
-        log("  final gate: cgroup=${finalExecution.first} uptime=${"%.1f".format(uptime)}s")
+        log("  final gate: cgroup=${finalExecution.first} uptime=${"%.1f".format(java.util.Locale.US, uptime)}s")
         log("  [vmstat] ${vmDelta(vmBefore, vmState())} reader=$lastVmReadDetail")
         if (!rooted && !executionClassAllowed(executionMode, finalExecution.first)) {
             log("  [ERROR] The app left the permitted cpuset while waiting.")
@@ -2464,16 +2492,38 @@ object RootFlow {
                 log("  Reboot before another exploit attempt.")
                 return Result(false, false, false, false, true)
             }
-            if (!AutoRootPreferences.claimExploitForCurrentBoot(ctx)) {
-                log("  [BLOCKED] The per-boot exploit lock could not be claimed.")
-                log("  Reboot before another exploit attempt.")
-                return Result(false, false, false, false, true)
-            }
-            tries++
             log("  executing /dev/mali0 exploit — buffering trace to protect the allocator")
-            log("  pausing screen and file writes for a 1500ms settle...")
-            Thread.sleep(1_500)
-            val run = execBuffered(exploit, timeoutMs = 60_000, interruptible = false)
+            log("  pausing screen and file writes for a 2000ms settle...")
+            syncBootLog(ctx)
+            val run = try {
+                BootTraceBus.setUiFrozen(true)
+                Thread.sleep(2_000)
+                val preLaunchMemory = memoryState()
+                if (!settleMemoryStable(memory, preLaunchMemory, ranPrecondition)) {
+                    BootTraceBus.setUiFrozen(false)
+                    log(
+                        "  [ERROR] Pre-launch memory shifted during settle: " +
+                            "free=${preLaunchMemory.freeKb}KiB available=${preLaunchMemory.availableKb}KiB " +
+                            "(was free=${memory.freeKb}KiB available=${memory.availableKb}KiB)."
+                    )
+                    log(
+                        "  Safe stop before exploit: reboot and retry within the " +
+                            "${MAX_EXPLOIT_UPTIME_S.toInt()}s fresh-boot window."
+                    )
+                    return Result(false, false, false, false, false, memorySafetyBlocked = true)
+                }
+                if (!AutoRootPreferences.claimExploitForCurrentBoot(ctx)) {
+                    BootTraceBus.setUiFrozen(false)
+                    log("  [BLOCKED] The per-boot exploit lock could not be claimed.")
+                    log("  Reboot before another exploit attempt.")
+                    return Result(false, false, false, false, true)
+                }
+                tries++
+                Thread.sleep(250)
+                execBuffered(exploit, timeoutMs = 60_000, interruptible = false)
+            } finally {
+                BootTraceBus.setUiFrozen(false)
+            }
 
             log("  ── device-side trace (buffered) ──")
             run.lines.forEach { ui("  $it") }
@@ -2526,7 +2576,7 @@ object RootFlow {
                                 (SystemClock.elapsedRealtime() - probeStarted) / 1000.0
                             log(
                                 "  hook verification succeeded round=$round cpu=$cpu " +
-                                    "elapsed=${"%.1f".format(elapsed)}s"
+                                    "elapsed=${"%.1f".format(java.util.Locale.US, elapsed)}s"
                             )
                             break@probeLoop
                         }

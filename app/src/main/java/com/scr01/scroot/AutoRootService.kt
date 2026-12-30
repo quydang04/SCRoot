@@ -423,6 +423,12 @@ class AutoRootService : Service() {
                 maxExploitTries = 1,
                 ui = { line ->
                     appendAutoLog(line)
+                    if (BootTraceBus.isUiFrozen() ||
+                        line.contains("executing /dev/mali0") ||
+                        line.contains("pausing screen and file writes")
+                    ) {
+                        return@run
+                    }
                     val now = SystemClock.elapsedRealtime()
                     if (now - lastNotificationAt >= 1_500L) {
                         lastNotificationAt = now
@@ -800,6 +806,9 @@ class AutoRootService : Service() {
             }
             FileOutputStream(log, true).use { output ->
                 output.write(encoded)
+                if (boundedMessage.contains("pausing screen and file writes")) {
+                    output.fd.sync()
+                }
             }
         } catch (_: Exception) {
 
