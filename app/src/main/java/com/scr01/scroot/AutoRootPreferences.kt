@@ -4,7 +4,13 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.os.Build
 import android.os.UserManager
+import android.system.Os
+import android.system.OsConstants
 import java.io.File
+import java.io.FileOutputStream
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 
 object AutoRootPreferences {
     private const val PREFS_NAME = "auto_root"
@@ -29,6 +35,7 @@ object AutoRootPreferences {
     private const val KEY_RETRY_COUNT = "attempt_retry_count"
     internal const val MAX_SAFE_BOOT_RETRIES = 1
     private const val SHARED_LOCK_PREFIX = "native-attempt-"
+    private const val PENDING_MARKER_FILE = "pending-attempt.marker"
     private const val MAX_DETAIL_CHARS = 512
     private val BOOT_ID_PATTERN = Regex(
         "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-" +
@@ -153,6 +160,97 @@ object AutoRootPreferences {
             deviceProtectedContext(context).noBackupFilesDir,
             "$SHARED_LOCK_PREFIX$bootId.lock"
         )
+
+    private fun pendingMarkerFile(context: Context): File =
+        File(deviceProtectedContext(context).noBackupFilesDir, PENDING_MARKER_FILE)
+
+    private fun fsyncDirectory(dir: File) {
+        try {
+            if (!dir.isDirectory) return
+            val fd = Os.open(dir.absolutePath, OsConstants.O_RDONLY, 0)
+            try {
+                Os.fsync(fd)
+            } finally {
+                try { Os.close(fd) } catch (_: Throwable) {}
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun sharedPrefsDir(context: Context): File =
+        File(deviceProtectedContext(context).dataDir, "shared_prefs")
+
+    private fun writeDurablePendingMarker(
+        context: Context,
+        bootId: String,
+        nowMs: Long = System.currentTimeMillis()
+    ): Boolean {
+        val dir = deviceProtectedContext(context).noBackupFilesDir
+        if (!dir.exists() && !dir.mkdirs()) return false
+        val target = File(dir, PENDING_MARKER_FILE)
+        val temporary = File(dir, "$PENDING_MARKER_FILE.new")
+        val content = "$bootId\n$nowMs\n".toByteArray(Charsets.UTF_8)
+        return try {
+            Files.deleteIfExists(temporary.toPath())
+            FileOutputStream(temporary, false).use { output ->
+                output.write(content)
+                output.fd.sync()
+            }
+            try {
+                Files.move(
+                    temporary.toPath(),
+                    target.toPath(),
+                    StandardCopyOption.ATOMIC_MOVE,
+                    StandardCopyOption.REPLACE_EXISTING
+                )
+            } catch (_: AtomicMoveNotSupportedException) {
+                Files.move(
+                    temporary.toPath(),
+                    target.toPath(),
+                    StandardCopyOption.REPLACE_EXISTING
+                )
+            }
+            fsyncDirectory(dir)
+            true
+        } catch (_: Exception) {
+            temporary.delete()
+            false
+        }
+    }
+
+    private fun clearDurablePendingMarker(context: Context) {
+        try {
+            val dir = deviceProtectedContext(context).noBackupFilesDir
+            File(dir, "$PENDING_MARKER_FILE.new").delete()
+            File(dir, PENDING_MARKER_FILE).delete()
+            fsyncDirectory(dir)
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun readDurablePendingMarkerBootId(context: Context): String? {
+        return try {
+            val marker = pendingMarkerFile(context)
+            if (!marker.isFile) return null
+            marker.bufferedReader().use { it.readLine() }
+                ?.trim()
+                ?.takeIf(::validBootId)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    internal fun isPreviousBootInterrupted(
+        currentBootId: String,
+        prefsBootId: String?,
+        prefsStatus: String?,
+        markerBootId: String?
+    ): Boolean {
+        val prefsInterrupted =
+            prefsBootId != null && prefsBootId != currentBootId && prefsStatus == STATUS_RUNNING
+        val markerInterrupted = markerBootId != null && markerBootId != currentBootId
+        return prefsInterrupted || markerInterrupted
+    }
 
     fun isEnabled(context: Context): Boolean =
         prefs(context).getBoolean(KEY_ENABLED, false)
@@ -391,6 +489,11 @@ object AutoRootPreferences {
         pruneOldSharedExploitLocks(sharedRoot, bootId)
         val sharedLock = sharedExploitLock(context, bootId) ?: return false
         if (!sharedLock.mkdir()) return false
+        if (!writeDurablePendingMarker(context, bootId)) {
+            sharedLock.delete()
+            fsyncDirectory(sharedRoot)
+            return false
+        }
         val committed = preferences.edit()
             .putString(KEY_EXPLOIT_BOOT_ID, bootId)
             .putString(KEY_EXPLOIT_STATUS, STATUS_RUNNING)
@@ -399,9 +502,11 @@ object AutoRootPreferences {
             .remove(KEY_EXPLOIT_FINISHED_AT)
             .commit()
         if (!committed) {
-
+            clearDurablePendingMarker(context)
             sharedLock.delete()
         }
+        fsyncDirectory(sharedPrefsDir(context))
+        fsyncDirectory(sharedRoot)
         return committed
     }
 
@@ -419,11 +524,16 @@ object AutoRootPreferences {
                 status
             )
         ) return false
-        return preferences.edit()
+        val committed = preferences.edit()
             .putString(KEY_EXPLOIT_STATUS, status)
             .putString(KEY_EXPLOIT_DETAIL, boundedDetail(detail))
             .putLong(KEY_EXPLOIT_FINISHED_AT, System.currentTimeMillis())
             .commit()
+        if (committed) {
+            clearDurablePendingMarker(context)
+            fsyncDirectory(sharedPrefsDir(context))
+        }
+        return committed
     }
 
     fun currentExploitAttempt(context: Context): Attempt? {
@@ -468,9 +578,12 @@ object AutoRootPreferences {
     fun previousBootExploitInterrupted(context: Context): Boolean {
         val bootId = currentBootId() ?: return false
         val preferences = prefs(context)
-        val prevBootId = preferences.getString(KEY_EXPLOIT_BOOT_ID, null) ?: return false
-        if (prevBootId == bootId) return false
-        return preferences.getString(KEY_EXPLOIT_STATUS, null) == STATUS_RUNNING
+        return isPreviousBootInterrupted(
+            currentBootId = bootId,
+            prefsBootId = preferences.getString(KEY_EXPLOIT_BOOT_ID, null),
+            prefsStatus = preferences.getString(KEY_EXPLOIT_STATUS, null),
+            markerBootId = readDurablePendingMarkerBootId(context)
+        )
     }
 
     @SuppressLint("ApplySharedPref")
@@ -481,15 +594,27 @@ object AutoRootPreferences {
         detail: String
     ): Boolean {
         val bootId = currentBootId() ?: return false
-        val preferences = prefs(context)
-        val prevBootId = preferences.getString(KEY_EXPLOIT_BOOT_ID, null) ?: return false
-        if (prevBootId == bootId) return false
-        if (preferences.getString(KEY_EXPLOIT_STATUS, null) != STATUS_RUNNING) return false
         if (status != STATUS_KP_GUARD_STOPPED && status != STATUS_COLD_BOOT_CLEARED) return false
-        return preferences.edit()
+        val preferences = prefs(context)
+        val prevBootId = preferences.getString(KEY_EXPLOIT_BOOT_ID, null)
+        val prefsInterrupted =
+            prevBootId != null && prevBootId != bootId &&
+                preferences.getString(KEY_EXPLOIT_STATUS, null) == STATUS_RUNNING
+        val markerBootId = readDurablePendingMarkerBootId(context)
+        val markerInterrupted = markerBootId != null && markerBootId != bootId
+        if (!prefsInterrupted && !markerInterrupted) return false
+        val editor = preferences.edit()
             .putString(KEY_EXPLOIT_STATUS, status)
             .putString(KEY_EXPLOIT_DETAIL, boundedDetail(detail))
             .putLong(KEY_EXPLOIT_FINISHED_AT, System.currentTimeMillis())
-            .commit()
+        if (!prefsInterrupted && markerBootId != null) {
+            editor.putString(KEY_EXPLOIT_BOOT_ID, markerBootId)
+        }
+        val committed = editor.commit()
+        if (committed) {
+            clearDurablePendingMarker(context)
+            fsyncDirectory(sharedPrefsDir(context))
+        }
+        return committed
     }
 }

@@ -169,9 +169,9 @@ object RootFlow {
     private const val MIN_AVAILABLE_KB = 750_000L
     private const val FALLBACK_AVAILABLE_HEADROOM_KB = 256L * 1024
     private const val FALLBACK_MAX_DROP_KB = 32L * 1024
-    private const val FALLBACK_MAX_FREE_DROP_KB = 16L * 1024
+    private const val FALLBACK_MAX_FREE_DROP_KB = 12L * 1024
     private const val CONDITION_FREE_KB = 400_000L
-    private const val POST_PREP_FREE_FLOOR_KB = 180_000L
+    private const val POST_PREP_FREE_FLOOR_KB = 220_000L
     private const val HARD_FREE_FLOOR_KB = 80_000L
     private val bootLogLock = Any()
     private val flowRunning = AtomicBoolean(false)
@@ -1401,21 +1401,14 @@ object RootFlow {
     }
 
     internal fun readBootReason(): String {
-        return try {
-            val process = ProcessBuilder("/system/bin/getprop", "ro.boot.bootreason")
-                .redirectErrorStream(true)
-                .start()
-            val finished = process.waitFor(2_000L, TimeUnit.MILLISECONDS)
-            if (!finished) {
-                process.destroyForcibly()
-                return ""
-            }
-            process.inputStream.bufferedReader().use { it.readText() }
-                .trim()
-                .lowercase(java.util.Locale.US)
-        } catch (_: Exception) {
-            ""
+        val keys = listOf("ro.boot.bootreason", "sys.boot.reason", "sys.boot.reason.last")
+        for (key in keys) {
+            val value = readSystemProperty(key)
+                ?.trim()
+                ?.lowercase(java.util.Locale.US)
+            if (!value.isNullOrBlank()) return value
         }
+        return ""
     }
 
     internal fun isPanicBootReason(reason: String): Boolean {
@@ -1472,6 +1465,16 @@ object RootFlow {
     internal fun postPreconditionMemoryIsSafe(memory: MemoryState): Boolean =
         memory.freeKb >= POST_PREP_FREE_FLOOR_KB &&
             memory.availableKb >= MIN_AVAILABLE_KB
+
+    internal fun canRetryPreLaunchSettle(
+        attempt: Int,
+        maxRetries: Int,
+        uptimeSeconds: Double,
+        preLaunchMemory: MemoryState
+    ): Boolean =
+        attempt in 0 until maxRetries &&
+            !exploitWindowExpired(uptimeSeconds + 12.0) &&
+            nativeEntryMemoryIsSafe(preLaunchMemory)
 
     internal fun settleMemoryStable(
         before: MemoryState,
@@ -2299,6 +2302,10 @@ object RootFlow {
         if (!rooted) {
             val bootReason = readBootReason()
             val prevInterrupted = AutoRootPreferences.previousBootExploitInterrupted(ctx)
+            log(
+                "  boot-guard: bootreason=${bootReason.ifBlank { "restricted/empty" }} " +
+                    "prevInterrupted=$prevInterrupted"
+            )
             if (prevInterrupted && !isPanicBootReason(bootReason) && isColdPowerOnReason(bootReason)) {
                 AutoRootPreferences.acknowledgePreviousBootExploit(
                     ctx,
@@ -2430,12 +2437,12 @@ object RootFlow {
                 log("  [ERROR] memory precondition failed exit=${prepared.rc} timeout=${prepared.timedOut}")
                 return Result(false, false, false, false, false, memorySafetyBlocked = true)
             }
-            Thread.sleep(2_000)
+            Thread.sleep(4_000)
             memory = memoryState()
             log("  post-precondition: free=${memory.freeKb}KiB " +
                 "available=${memory.availableKb}KiB")
             if (memory.freeKb in 1 until POST_PREP_FREE_FLOOR_KB) {
-                log("  [ERROR] MemFree did not recover above the 180MB safety floor.")
+                log("  [ERROR] MemFree did not recover above the 220MB safety floor.")
                 log("  The exploit will not run. Reboot before trying again.")
                 return Result(false, false, false, false, false, memorySafetyBlocked = true)
             }
@@ -2493,24 +2500,59 @@ object RootFlow {
                 return Result(false, false, false, false, true)
             }
             log("  executing /dev/mali0 exploit — buffering trace to protect the allocator")
+            System.gc()
+            Thread.sleep(300)
             log("  pausing screen and file writes for a 2000ms settle...")
             syncBootLog(ctx)
             val run = try {
-                BootTraceBus.setUiFrozen(true)
-                Thread.sleep(2_000)
-                val preLaunchMemory = memoryState()
-                if (!settleMemoryStable(memory, preLaunchMemory, ranPrecondition)) {
+                var settleAttempt = 0
+                val maxSettleRetries = 2
+                while (true) {
+                    BootTraceBus.setUiFrozen(true)
+                    Thread.sleep(2_000)
+                    val preLaunchMemory = memoryState()
+                    if (settleMemoryStable(memory, preLaunchMemory, ranPrecondition)) {
+                        break
+                    }
                     BootTraceBus.setUiFrozen(false)
                     log(
                         "  [ERROR] Pre-launch memory shifted during settle: " +
                             "free=${preLaunchMemory.freeKb}KiB available=${preLaunchMemory.availableKb}KiB " +
                             "(was free=${memory.freeKb}KiB available=${memory.availableKb}KiB)."
                     )
-                    log(
-                        "  Safe stop before exploit: reboot and retry within the " +
-                            "${MAX_EXPLOIT_UPTIME_S.toInt()}s fresh-boot window."
+                    if (!canRetryPreLaunchSettle(
+                            attempt = settleAttempt,
+                            maxRetries = maxSettleRetries,
+                            uptimeSeconds = uptimeSeconds(),
+                            preLaunchMemory = preLaunchMemory
+                        )
+                    ) {
+                        log(
+                            "  Safe stop before exploit: reboot and retry within the " +
+                                "${MAX_EXPLOIT_UPTIME_S.toInt()}s fresh-boot window."
+                        )
+                        return Result(false, false, false, false, false, memorySafetyBlocked = true)
+                    }
+                    settleAttempt++
+                    log("  settle retry $settleAttempt/$maxSettleRetries: waiting for memory to stabilize...")
+                    val settleDeadline = minOf(
+                        MAX_EXPLOIT_UPTIME_S,
+                        uptimeSeconds() + POST_PREP_QUIET_TIMEOUT_S
                     )
-                    return Result(false, false, false, false, false, memorySafetyBlocked = true)
+                    val settleQuiet = waitForQuietWindow(
+                        ctx,
+                        log,
+                        uptimeSeconds(),
+                        settleDeadline,
+                        "post-settle#$settleAttempt",
+                        if (ranPrecondition) POST_PREP_FREE_FLOOR_KB else 0L
+                    )
+                    if (!settleQuiet) {
+                        return Result(false, false, false, false, false, memorySafetyBlocked = true)
+                    }
+                    memory = memoryState()
+                    log("  pausing screen and file writes for a 2000ms settle...")
+                    syncBootLog(ctx)
                 }
                 if (!AutoRootPreferences.claimExploitForCurrentBoot(ctx)) {
                     BootTraceBus.setUiFrozen(false)
@@ -2519,7 +2561,7 @@ object RootFlow {
                     return Result(false, false, false, false, true)
                 }
                 tries++
-                Thread.sleep(250)
+                Thread.sleep(500)
                 execBuffered(exploit, timeoutMs = 60_000, interruptible = false)
             } finally {
                 BootTraceBus.setUiFrozen(false)

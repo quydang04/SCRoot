@@ -1000,7 +1000,7 @@ class RootSafetyPolicyTest {
                 previousAvailableKb = 900_000,
                 lowMemory = false,
                 thresholdKb = 250_000,
-                freeKb = 135_616,
+                freeKb = 139_712,
                 previousFreeKb = 152_000
             )
         )
@@ -1010,18 +1010,18 @@ class RootSafetyPolicyTest {
                 previousAvailableKb = 900_000,
                 lowMemory = false,
                 thresholdKb = 250_000,
-                freeKb = 135_615,
+                freeKb = 139_711,
                 previousFreeKb = 152_000
             )
         )
     }
 
     @Test
-    fun postPreconditionFloorRequires180MiBFreeAnd750MiBAvailable() {
+    fun postPreconditionFloorRequires220MiBFreeAnd750MiBAvailable() {
         assertTrue(
             RootFlow.postPreconditionMemoryIsSafe(
                 RootFlow.MemoryState(
-                    freeKb = 180_000,
+                    freeKb = 220_000,
                     availableKb = 750_000,
                     cachedKb = 500_000
                 )
@@ -1030,7 +1030,7 @@ class RootSafetyPolicyTest {
         assertFalse(
             RootFlow.postPreconditionMemoryIsSafe(
                 RootFlow.MemoryState(
-                    freeKb = 179_999,
+                    freeKb = 219_999,
                     availableKb = 950_000,
                     cachedKb = 500_000
                 )
@@ -1057,14 +1057,14 @@ class RootSafetyPolicyTest {
         assertTrue(
             RootFlow.settleMemoryStable(
                 before = before,
-                after = before.copy(freeKb = 243_616, availableKb = 967_232),
+                after = before.copy(freeKb = 247_712, availableKb = 967_232),
                 requirePostPrepFloor = true
             )
         )
         assertFalse(
             RootFlow.settleMemoryStable(
                 before = before,
-                after = before.copy(freeKb = 243_615),
+                after = before.copy(freeKb = 247_711),
                 requirePostPrepFloor = true
             )
         )
@@ -1077,15 +1077,15 @@ class RootSafetyPolicyTest {
         )
         assertFalse(
             RootFlow.settleMemoryStable(
-                before = RootFlow.MemoryState(185_000, 900_000, 600_000),
-                after = RootFlow.MemoryState(179_000, 894_000, 600_000),
+                before = RootFlow.MemoryState(224_000, 900_000, 600_000),
+                after = RootFlow.MemoryState(219_000, 895_000, 600_000),
                 requirePostPrepFloor = true
             )
         )
         assertTrue(
             RootFlow.settleMemoryStable(
-                before = RootFlow.MemoryState(185_000, 900_000, 600_000),
-                after = RootFlow.MemoryState(179_000, 894_000, 600_000),
+                before = RootFlow.MemoryState(224_000, 900_000, 600_000),
+                after = RootFlow.MemoryState(219_000, 895_000, 600_000),
                 requirePostPrepFloor = false
             )
         )
@@ -1133,6 +1133,7 @@ class RootSafetyPolicyTest {
         assertEquals(null, RootFlow.evaluatePostPanicGuard("power_key", false))
         assertEquals(null, RootFlow.evaluatePostPanicGuard("power_key", true))
         assertEquals(null, RootFlow.evaluatePostPanicGuard("charger", true))
+        assertEquals(null, RootFlow.evaluatePostPanicGuard("cold", true))
         assertTrue(RootFlow.evaluatePostPanicGuard("kernel_panic", false) != null)
         assertTrue(RootFlow.evaluatePostPanicGuard("watchdog_reset", false) != null)
         assertTrue(RootFlow.evaluatePostPanicGuard("reboot", true) != null)
@@ -1148,6 +1149,64 @@ class RootSafetyPolicyTest {
                     exploitAttempted = false,
                     postPanicBlocked = true
                 )
+            )
+        )
+    }
+
+    @Test
+    fun preLaunchSettleRetryAllowedWithinBudgetAndSafeFloor() {
+        val safeMem = RootFlow.MemoryState(
+            freeKb = 258_000,
+            availableKb = 1_024_000,
+            cachedKb = 900_000
+        )
+        val lowMem = RootFlow.MemoryState(
+            freeKb = 70_000,
+            availableKb = 1_024_000,
+            cachedKb = 900_000
+        )
+        assertTrue(RootFlow.canRetryPreLaunchSettle(0, 2, 113.0, safeMem))
+        assertTrue(RootFlow.canRetryPreLaunchSettle(1, 2, 180.0, safeMem))
+        assertFalse(RootFlow.canRetryPreLaunchSettle(2, 2, 113.0, safeMem))
+        assertFalse(RootFlow.canRetryPreLaunchSettle(0, 2, 229.0, safeMem))
+        assertFalse(RootFlow.canRetryPreLaunchSettle(0, 2, 113.0, lowMem))
+    }
+
+    @Test
+    fun durablePendingMarkerTriggersPostPanicGuardEvenIfPrefsCommitWasLost() {
+        val currentBoot = "11111111-1111-1111-1111-111111111111"
+        val prevBoot = "22222222-2222-2222-2222-222222222222"
+        val olderBoot = "33333333-3333-3333-3333-333333333333"
+        assertTrue(
+            AutoRootPreferences.isPreviousBootInterrupted(
+                currentBootId = currentBoot,
+                prefsBootId = olderBoot,
+                prefsStatus = AutoRootPreferences.STATUS_SUCCESS,
+                markerBootId = prevBoot
+            )
+        )
+        assertTrue(
+            AutoRootPreferences.isPreviousBootInterrupted(
+                currentBootId = currentBoot,
+                prefsBootId = prevBoot,
+                prefsStatus = AutoRootPreferences.STATUS_RUNNING,
+                markerBootId = null
+            )
+        )
+        assertFalse(
+            AutoRootPreferences.isPreviousBootInterrupted(
+                currentBootId = currentBoot,
+                prefsBootId = prevBoot,
+                prefsStatus = AutoRootPreferences.STATUS_SUCCESS,
+                markerBootId = null
+            )
+        )
+        assertFalse(
+            AutoRootPreferences.isPreviousBootInterrupted(
+                currentBootId = currentBoot,
+                prefsBootId = olderBoot,
+                prefsStatus = AutoRootPreferences.STATUS_SUCCESS,
+                markerBootId = currentBoot
             )
         )
     }
